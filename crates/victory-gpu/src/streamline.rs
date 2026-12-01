@@ -784,9 +784,10 @@ pub(crate) fn device_made(device: &ID3D12Device) -> Option<ID3D12CommandQueue> {
             && functions.pcl_set_marker.is_some();
         if have {
             if let Some(reflex) = functions.reflex_set_options {
+                let reflex_off = std::env::var_os("VICTORY_FG_REFLEX_OFF").is_some_and(|v| v == "1");
                 let options = abi::ReflexOptions {
                     base: abi::BaseStructure::new(abi::REFLEX_OPTIONS, 1),
-                    mode: abi::REFLEX_LOW_LATENCY,
+                    mode: if reflex_off { abi::REFLEX_OFF } else { abi::REFLEX_LOW_LATENCY },
                     frame_limit_us: 0,
                     use_markers_to_optimize: false,
                     virtual_key: 0,
@@ -794,7 +795,12 @@ pub(crate) fn device_made(device: &ID3D12Device) -> Option<ID3D12CommandQueue> {
                 };
                 // SAFETY: filled options.
                 let code = unsafe { reflex(&options) };
-                tracing::info!(code, result = abi::result_name(code), "Streamline: Reflex low latency on (needed by frame generation)");
+                tracing::info!(
+                    code,
+                    result = abi::result_name(code),
+                    reflex_off,
+                    "Streamline: Reflex options set (VICTORY_FG_REFLEX_OFF=1 leaves low latency off)"
+                );
             }
             queue = proxied_queue(sl, device);
         }

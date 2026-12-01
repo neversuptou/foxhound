@@ -2926,6 +2926,10 @@ struct Deferred {
     /// Buffer ranges refreshed since the last title copy (host copy,
     /// address, bytes): refreshing them again would find the same bytes.
     refreshed: std::collections::HashSet<(usize, usize, usize), std::hash::BuildHasherDefault<AddressHash>>,
+    /// Per host copy, the last run of bytes refreshed since the last title
+    /// copy (from, to): overlapping and adjoining refreshes joined
+    /// ([`refresh_within`]).
+    within: std::collections::HashMap<usize, (usize, usize), std::hash::BuildHasherDefault<AddressHash>>,
     /// Ranges declared written by shaders since the list last wrote title
     /// memory (host copy, address, bytes): declaring them again would
     /// change nothing.
@@ -2984,6 +2988,7 @@ impl Deferred {
     /// date before them is not any more.
     fn title_written(&mut self) {
         self.refreshed.clear();
+        self.within.clear();
         self.gpu_written.clear();
         self.filled.clear();
     }
@@ -8648,6 +8653,9 @@ impl HostList {
         let mut deferred = self.deferred();
         let key = (std::sync::Arc::as_ptr(shadow) as usize, address, len);
         if deferred.refreshed.insert(key) {
+            if refresh_within() && held_within(&mut deferred.within, key.0, address, address + len) {
+                return;
+            }
             deferred
                 .copies
                 .push(Step::Refresh(shadow.clone(), address, len));
@@ -8668,6 +8676,7 @@ impl HostList {
         let mut deferred = self.deferred();
         let key = (std::sync::Arc::as_ptr(shadow) as usize, address, len);
         if deferred.gpu_written.insert(key) || !declare_once() {
+            deferred.within.remove(&key.0);
             deferred.copies.push(Step::GpuWrite(shadow.clone(), address, len));
         }
     }
@@ -8683,6 +8692,7 @@ impl HostList {
         let mut deferred = self.deferred();
         let key = (std::sync::Arc::as_ptr(shadow) as usize, address, len);
         if deferred.gpu_written.insert(key) || !declare_once() {
+            deferred.within.remove(&key.0);
             deferred.gpu_owned.push((shadow.clone(), address, len));
         }
     }
@@ -13478,5 +13488,52 @@ mod batch {   // Batch::texture_due lives here; `mod tests` is already taken at 
         // Missing falls back to normal
         assert_eq!(ram_idle_ms(None), 10_000);
     }
+
+    #[test]
+    fn a_refresh_inside_the_run_recorded_is_left_out_and_no_other() {
+        let mut runs = std::collections::HashMap::<usize, (usize, usize), std::hash::BuildHasherDefault<super::AddressHash>>::default();
+        assert!(!super::held_within(&mut runs, 1, 100, 200));
+        assert!(super::held_within(&mut runs, 1, 100, 200));
+        assert!(super::held_within(&mut runs, 1, 120, 180));
+        assert!(!super::held_within(&mut runs, 1, 150, 260));
+        assert!(super::held_within(&mut runs, 1, 100, 260));
+        assert!(!super::held_within(&mut runs, 1, 260, 300));
+        assert!(super::held_within(&mut runs, 1, 110, 300));
+        assert!(!super::held_within(&mut runs, 1, 400, 500));
+        assert!(!super::held_within(&mut runs, 1, 300, 400));
+        assert!(super::held_within(&mut runs, 1, 300, 500));
+        assert!(!super::held_within(&mut runs, 1, 100, 200));
+        assert!(!super::held_within(&mut runs, 2, 120, 180));
+        assert!(super::held_within(&mut runs, 2, 130, 140));
+    }
+}
+
+/// Whether a list leaves out a refresh of bytes that a refresh it recorded
+/// since its last title copy holds already (on; `VICTORY_REFRESH_WITHIN=0`
+/// disables it). Ported from VIctory-NVIDIA #4877.
+fn refresh_within() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_REFRESH_WITHIN").is_none_or(|v| v != "0"))
+}
+
+fn held_within(
+    runs: &mut std::collections::HashMap<usize, (usize, usize), std::hash::BuildHasherDefault<AddressHash>>,
+    copy: usize,
+    from: usize,
+    to: usize,
+) -> bool {
+    match runs.entry(copy) {
+        std::collections::hash_map::Entry::Occupied(mut held) => {
+            let (a, b) = *held.get();
+            if a <= from && to <= b {
+                return true;
+            }
+            *held.get_mut() = if from <= b && a <= to { (a.min(from), b.max(to)) } else { (from, to) };
+        }
+        std::collections::hash_map::Entry::Vacant(place) => {
+            place.insert((from, to));
+        }
+    }
+    false
 }
 
