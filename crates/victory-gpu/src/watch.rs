@@ -3498,6 +3498,7 @@ pub fn title_memory_freed(at: usize, len: usize) {
         crate::gpu_owned::release_range(at, free_len);
     }
     crate::shadow::write_combined_freed(at, len);
+    crate::shadow::gpu_readonly_freed(at, len);
     let mut g = guards();
     let first = at / BLOCK;
     let noted = [g.protected.range(first..).next(), g.absent.range(first..).next(), g.foreign.range(first..).next().copied()];
