@@ -252,24 +252,19 @@ impl Pool {
     fn help(&self) {
         let mut state = self.state();
         loop {
-            // (A handful at a time: one lock turn instead of one per number.)
-            let Some((work, i, upto)) = take(&mut state) else {
+            let Some((work, i)) = take(&mut state) else {
                 state = self.more.wait(state).unwrap_or_else(|e| e.into_inner());
                 continue;
             };
             state.running += 1;
             drop(state);
-            let mut panicked = false;
-            for i in i..upto {
-                let working = crate::timeline::span("a landing's job");
-                // SAFETY: counted in `running`, so `each` has not returned.
-                let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe { (*work.0)(i) }));
-                working.end();
-                panicked |= ran.is_err();
-            }
+            let working = crate::timeline::span("a landing's job");
+            // SAFETY: counted in `running`, so `each` has not returned.
+            let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe { (*work.0)(i) }));
+            working.end();
             state = self.state();
             state.running -= 1;
-            state.panicked |= panicked;
+            state.panicked |= ran.is_err();
             if state.running == 0 {
                 self.idle.notify_all();
             }
@@ -298,10 +293,8 @@ impl Pool {
         }
         let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             loop {
-                let Some((_, i, upto)) = take(&mut self.state()) else { break };
-                for i in i..upto {
-                    f(i);
-                }
+                let Some((_, i)) = take(&mut self.state()) else { break };
+                f(i);
             }
         }));
         let mut state = self.state();
@@ -319,23 +312,14 @@ impl Pool {
     }
 }
 
-/// How many numbers one lock turn hands out: small enough that no helper
-/// sits idle while another holds a long run, large enough that the lock is
-/// not taken once per number.
-const RUN: usize = 8;
-
-/// The next run of the batch, if there is one: the first number, and the
-/// one past the last (`f` is called for each of them exactly once; the
-/// numbers are handed out in runs, so no order among them is promised).
-fn take(state: &mut State) -> Option<(Work, usize, usize)> {
+/// The next number of the batch, if there is one.
+fn take(state: &mut State) -> Option<(Work, usize)> {
     let work = state.work?;
     if state.next >= state.count {
         return None;
     }
-    let from = state.next;
-    let upto = (from + RUN).min(state.count);
-    state.next = upto;
-    Some((work, from, upto))
+    state.next += 1;
+    Some((work, state.next - 1))
 }
 
 /// [`Pool::each`] on the threads kept for landing.

@@ -1206,19 +1206,14 @@ pub(crate) fn read_journal() -> JournalRead {
 
 pub(crate) fn nothing_new_in(j: &JournalRead, start: usize, end: usize, base: usize, copied: &[u64], ranged: u64) -> bool {
     let (first, last) = (start / PAGE, end.div_ceil(PAGE));
-    let j = &*j.0;
+    // The bits first, then the journal, as in `writes`.
+    let known = published(start, end);
     #[cfg(feature = "diagnostics")]
-    {
-        let known = published(start, end);
-        if known {
-            crate::faultbook::note(crate::faultbook::What::Known, first, last, 1);
-        }
-        if !known && !j.ahead_contains(first, last) {
-            return false;
-        }
+    if known {
+        crate::faultbook::note(crate::faultbook::What::Known, first, last, 1);
     }
-    #[cfg(not(feature = "diagnostics"))]
-    if !j.ahead_contains(first, last) && !published(start, end) {
+    let j = &*j.0;
+    if !known && !j.ahead_contains(first, last) {
         return false;
     }
     let Some(taken) = first.checked_sub(base).and_then(|from| copied.get(from..last - base)) else {

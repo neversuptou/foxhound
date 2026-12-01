@@ -455,7 +455,6 @@ fn plan(does: &[Does], stage: u32, by_order: bool, behind: &mut Option<(usize, u
     let has_copy = does.iter().any(|d| matches!(d, Does::Copy { .. }));
     let has_placed = does.iter().any(|d| matches!(d, Does::Placed { .. }));
     let mut taken = vec![false; does.len()];
-    let mut taken_count = 0usize;
     let (mut read, mut written) = (Vec::new(), Vec::new());
     let mut more = Vec::new();
     for (i, d) in does.iter().enumerate() {
@@ -472,10 +471,7 @@ fn plan(does: &[Does], stage: u32, by_order: bool, behind: &mut Option<(usize, u
         let (mut reads, mut writes) = (Vec::new(), Vec::new());
         for i in std::mem::take(&mut more) {
             takes(&does[i])?;
-            if !taken[i] {
-                taken[i] = true;
-                taken_count += 1;
-            }
+            taken[i] = true;
             if let Some((r, w)) = reads_writes(&does[i]) {
                 if w.0 < w.1 && meet(r, w) {
                     return Err("a copy onto itself");
@@ -494,7 +490,7 @@ fn plan(does: &[Does], stage: u32, by_order: bool, behind: &mut Option<(usize, u
         if !writes.is_empty() {
             join_ranges(&mut written, writes);
         }
-        if taken_count > MOST {
+        if taken.iter().filter(|t| **t).count() > MOST {
             return Err("too many steps depend on it");
         }
         if !written.is_empty() || has_copy {
@@ -1105,32 +1101,15 @@ impl Host {
         // it: a flush brings a copy up to date from the first range asked for
         // to the last, whatever the steps.)
         let mut spans: ByCopy<(Arc<Shadow>, usize, usize)> = ByCopy::default();
-        let mut last_span: Option<(usize, Arc<Shadow>, usize, usize)> = None;
         for op in &ops {
             let to = match &op.to {
                 To::Copy(to, dst) => Some((to, *dst)),
                 _ => None,
             };
             for (shadow, at) in std::iter::once((&op.from.0, op.from.1)).chain(to) {
-                let key = Arc::as_ptr(shadow) as usize;
-                let end = at + op.len;
-                if let Some((last_key, _, lo, hi)) = &mut last_span
-                    && *last_key == key
-                {
-                    *lo = (*lo).min(at);
-                    *hi = (*hi).max(end);
-                    continue;
-                }
-                if let Some((prev_key, prev_shadow, prev_lo, prev_hi)) = last_span.take() {
-                    let span = spans.entry(prev_key).or_insert((prev_shadow, prev_lo, prev_hi));
-                    (span.1, span.2) = (span.1.min(prev_lo), span.2.max(prev_hi));
-                }
-                last_span = Some((key, shadow.clone(), at, end));
+                let span = spans.entry(Arc::as_ptr(shadow) as usize).or_insert_with(|| (shadow.clone(), at, at + op.len));
+                (span.1, span.2) = (span.1.min(at), span.2.max(at + op.len));
             }
-        }
-        if let Some((prev_key, prev_shadow, prev_lo, prev_hi)) = last_span {
-            let span = spans.entry(prev_key).or_insert((prev_shadow, prev_lo, prev_hi));
-            (span.1, span.2) = (span.1.min(prev_lo), span.2.max(prev_hi));
         }
         for (shadow, from, to) in spans.into_values() {
             shadow.refresh(&own.list, from as u64, (to - from) as u64);
@@ -1224,13 +1203,9 @@ impl Host {
         #[cfg(feature = "diagnostics")]
         noted(&ops);
         spent.end();
-        let mut taken_steps = std::collections::HashSet::with_capacity_and_hasher(chosen.len(), Default::default());
-        for &(i, _) in &chosen {
-            taken_steps.insert(steps[i]);
-        }
         Ok(Some(Taken {
             own,
-            steps: taken_steps,
+            steps: chosen.iter().map(|&(i, _)| steps[i]).collect(),
             copied,
             slots,
         }))
