@@ -2770,7 +2770,12 @@ static COMPARE_EPOCH: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU6
 /// wins this mirrors on the carded-copy path.
 fn compare_backoff() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_COMPARE_BACKOFF").is_none_or(|v| v != "0"))
+    // Opt-in: in an active scene the copies change every frame (the
+    // counters never settle) so the backoff wins nothing, while the
+    // occasionally-changing copies it does skip flicker up to `every - 1`
+    // submissions late. It paid in quiet scenes (404 -> 24 passes
+    // standing still), hence the switch rather than a removal.
+    *ON.get_or_init(|| std::env::var_os("VICTORY_COMPARE_BACKOFF").is_some_and(|v| v == "1"))
 }
 
 /// Compares in a row that found a copy as it was before its compare backs
