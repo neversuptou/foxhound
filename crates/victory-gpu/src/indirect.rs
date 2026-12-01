@@ -273,8 +273,9 @@ fn make_for(device: &ID3D12Device) -> windows::core::Result<Clamp> {
 /// dispatch packets and group numbers are the same; D3D12 does not look at
 /// indirect counts. NVIDIA's groups are 2^31-1 in x too, and the tile lists
 /// run whole there as well (measured in ProjectLeonida/mandy, PR #2230, on
-/// RTX 40/50: the same lists asked 67,440 groups and were cut); the wide
-/// clamp now covers AMD and NVIDIA both.
+/// RTX 40/50: the same lists asked 67,440 groups and were cut). NVIDIA is
+/// back to 65,535 for now: with the wide clamp a run froze at world load
+/// (`widest(nvidia)` re-enables it once that is understood).
 fn widest(vendor: bool) -> u32 {
     let on = std::env::var_os("VICTORY_INDIRECT_WIDE").is_none_or(|v| v != "0");
     if vendor && on { 1 << 20 } else { 65_535 }
@@ -314,7 +315,7 @@ fn rest() -> u32 {
 /// The clamp compiled from `source` (ours, or in the benchmark the one it
 /// replaced).
 fn make_from(device: &ID3D12Device, source: &str) -> windows::core::Result<Clamp> {
-    let source = &format!("#define WIDEST {}u\n#define REST {}\n{source}", widest(amd(device) || nvidia(device)), rest());
+    let source = &format!("#define WIDEST {}u\n#define REST {}\n{source}", widest(amd(device)), rest());
     let mut code: Option<ID3DBlob> = None;
     let mut errors: Option<ID3DBlob> = None;
     // SAFETY: the source and names live through the call; out pointers ours.

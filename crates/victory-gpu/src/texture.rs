@@ -173,7 +173,7 @@ fn should_blind_hash(frame: u64, start: usize, hot: bool, blind_frame: u64, quie
 
 /// Whether a guarded texture the guard saw no write to, whose last
 /// [`backoff_after`] looks in a row found it as it was, takes only one of
-/// every [`backoff_every`] of its turns (`VICTORY_TEXTURE_HASH_BACKOFF=0`:
+/// every [`backoff_every`] of its turns (`VICTORY_TEXTURE_HASH_BACKOFF=1`:
 /// off). Standing at one save a frame hashes 38 to 40 MB of guarded
 /// textures and finds no change the guard did not see, in the 7 to 17 ms a
 /// frame the pass over the views spends on textures; the backoff takes most
@@ -187,7 +187,7 @@ fn should_blind_hash(frame: u64, start: usize, hot: bool, blind_frame: u64, quie
 /// (`LEONIDA_TEXTURE_HASH_BACKOFF`).
 fn hash_backoff() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_TEXTURE_HASH_BACKOFF").is_none_or(|v| v != "0"))
+    *ON.get_or_init(|| std::env::var_os("VICTORY_TEXTURE_HASH_BACKOFF").is_some_and(|v| v == "1"))
 }
 
 /// One turn in this many for a quiet texture ([`hash_backoff`];
