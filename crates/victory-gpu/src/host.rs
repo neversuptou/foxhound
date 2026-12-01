@@ -2747,6 +2747,42 @@ fn rehash_runs() -> bool {
 /// hashed, and compare passes after the lists.
 static CARD_PASSES: [std::sync::atomic::AtomicU64; 3] = [const { std::sync::atomic::AtomicU64::new(0) }; 3];
 
+/// Submissions since the start, for the compare backoff's phase.
+static COMPARE_EPOCH: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Whether a copy in the card's memory whose last [`compare_skip_after`]
+/// compares found nothing changed has its compare left out of all but one
+/// submission in [`compare_skip_every`] (`VICTORY_COMPARE_BACKOFF=0`: off).
+///
+/// The compare is what the frame pays for the card's writes: 417 to 458
+/// passes a frame, about 25 ms of the card, most of it over copies nothing
+/// has touched in a long while. A compare left out delays what the shaders
+/// wrote reaching title memory by at most `every - 1` submissions, and the
+/// next compare to run flags every piece changed since the stored hashes —
+/// nothing is lost, only late. A compare that finds a difference puts the
+/// copy's count back to zero, so a copy the shaders write every frame is
+/// never skipped. After the texture hash backoff of
+/// ProjectLeonida/mandy (`LEONIDA_TEXTURE_HASH_BACKOFF`), whose measured
+/// wins this mirrors on the carded-copy path.
+fn compare_backoff() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_COMPARE_BACKOFF").is_none_or(|v| v != "0"))
+}
+
+/// Compares in a row that found a copy as it was before its compare backs
+/// off (`VICTORY_COMPARE_BACKOFF_AFTER`, 4).
+fn compare_skip_after() -> u32 {
+    static N: OnceLock<u32> = OnceLock::new();
+    *N.get_or_init(|| std::env::var("VICTORY_COMPARE_BACKOFF_AFTER").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(4u32).max(1))
+}
+
+/// One submission in this many still compares a backed-off copy
+/// (`VICTORY_COMPARE_BACKOFF_EVERY`, 16).
+fn compare_skip_every() -> u64 {
+    static N: OnceLock<u64> = OnceLock::new();
+    *N.get_or_init(|| std::env::var("VICTORY_COMPARE_BACKOFF_EVERY").ok().and_then(|v| v.trim().parse().ok()).filter(|&n: &u64| n > 1).unwrap_or(16))
+}
+
 /// Whether what shaders wrote to copies in the card's memory is merged
 /// into title memory on several threads (`VICTORY_WIDE_MERGE=1`; off by
 /// default). The pieces the card's compare found differing come down in
@@ -5540,6 +5576,7 @@ impl Host {
         // Each byte once, as the copy-back joins the declared ranges. The
         // results go behind those of plans still in the air.
         let mut at = work.taken;
+        let epoch = COMPARE_EPOCH.fetch_add(1, Ordering::Relaxed);
         for (shadow, ranges) in &declared {
             let mut sorted = ranges.clone();
             sorted.sort_unstable();
@@ -5556,6 +5593,17 @@ impl Host {
                     continue;
                 };
                 let compared = twin && u64::from(at + span.pieces) * 4 <= work.differs.2;
+                // A quiet copy's compare is left out of this submission
+                // ([`compare_backoff`]): not pushed at all, so no compare
+                // runs for it and none of its pieces are fetched; the next
+                // compare of it to run takes everything changed since.
+                if compared
+                    && compare_backoff()
+                    && shadow.card_settle().is_some_and(|s| s.load(Ordering::Relaxed) >= compare_skip_after())
+                    && !epoch.is_multiple_of(compare_skip_every())
+                {
+                    continue;
+                }
                 plan.ranges.push(CardRange {
                     shadow: shadow.clone(),
                     declared: (from, to),
@@ -6272,14 +6320,28 @@ impl Host {
         let mut total = 0u64;
         plan.picked_found(differs);
         for (i, r) in plan.ranges.iter().enumerate().filter(|(_, r)| !r.picked) {
+            let mut differing = false;
             for p in 0..r.span.pieces {
                 if r.compared && !torn::flagged(differs[(r.at + p) as usize]) {
                     continue;
                 }
+                differing = true;
                 let (lo, hi) = r.shadow.card_piece(&r.span, p);
                 if lo < hi && seen.insert((std::sync::Arc::as_ptr(&r.shadow) as usize, lo, hi)) {
                     pieces.push((i, lo, hi, total));
                     total += (hi - lo) as u64;
+                }
+            }
+            // The compare's verdict goes to the copy's settle counter
+            // ([`compare_backoff`]): a difference starts it over, another
+            // look that found nothing adds one.
+            if r.compared
+                && let Some(settle) = r.shadow.card_settle()
+            {
+                if differing {
+                    settle.store(0, Ordering::Relaxed);
+                } else {
+                    settle.fetch_add(1, Ordering::Relaxed);
                 }
             }
             crate::shadow::CARD_STATS[2].fetch_add(u64::from(r.span.pieces), Ordering::Relaxed);

@@ -114,6 +114,10 @@ struct Last {
     /// a texture referenced in multiple submissions of the same frame is
     /// blind-hashed at most once per frame.
     blind_frame: u64,
+    /// How many blind hashes in a row found the memory as it was
+    /// ([`hash_backoff`]): once it reaches [`backoff_after`] the texture's
+    /// turns are taken one in [`backoff_every`].
+    quiet: u32,
     /// Linear planes the CPU writes ([`Staging::movie_plane`]): the digest of
     /// the memory at the last asking ([`Staging::plane_unchanged`]), the frame
     /// of that asking and what it found, how many askings in a row found it
@@ -154,11 +158,58 @@ const HASH_EVERY: u64 = 8;
 /// Skips repeat checks within the same frame once an unchanged blind hash
 /// already ran (`blind_frame == frame + 1`), and otherwise hashes once per
 /// frame while `hot` or on its staggered [`HASH_EVERY`] turn.
-fn should_blind_hash(frame: u64, start: usize, hot: bool, blind_frame: u64) -> bool {
+fn should_blind_hash(frame: u64, start: usize, hot: bool, blind_frame: u64, quiet: u32) -> bool {
     if blind_frame == frame.saturating_add(1) {
         return false;
     }
-    hot || frame.wrapping_add((start >> 16) as u64).is_multiple_of(HASH_EVERY)
+    if hot {
+        return true;
+    }
+    if hash_backoff() && turn_skipped(frame, start, quiet, backoff_after(), backoff_every(), HASH_EVERY) {
+        return false;
+    }
+    frame.wrapping_add((start >> 16) as u64).is_multiple_of(HASH_EVERY)
+}
+
+/// Whether a guarded texture the guard saw no write to, whose last
+/// [`backoff_after`] looks in a row found it as it was, takes only one of
+/// every [`backoff_every`] of its turns (`VICTORY_TEXTURE_HASH_BACKOFF=0`:
+/// off). Standing at one save a frame hashes 38 to 40 MB of guarded
+/// textures and finds no change the guard did not see, in the 7 to 17 ms a
+/// frame the pass over the views spends on textures; the backoff takes most
+/// of that back (measured on the same pass in mandy, -1.7/-0.8 ms median
+/// frame, -2.9 ms on the submit thread). A write the guard sees, a change
+/// the hash finds, a hot texture and an exact refresh start it over; so a
+/// write the guard misses to a quiet texture shows at most `every * 8`
+/// frames later than without it (128 frames with 16 and turns of 8), and
+/// everything the guard sees is read at once, as before.
+/// After kylepelham/El1xr d9fc89a4 by way of ProjectLeonida/mandy
+/// (`LEONIDA_TEXTURE_HASH_BACKOFF`).
+fn hash_backoff() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_TEXTURE_HASH_BACKOFF").is_none_or(|v| v != "0"))
+}
+
+/// One turn in this many for a quiet texture ([`hash_backoff`];
+/// `VICTORY_TEXTURE_HASH_BACKOFF_N`, 16).
+fn backoff_every() -> u64 {
+    static N: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+    *N.get_or_init(|| std::env::var("VICTORY_TEXTURE_HASH_BACKOFF_N").ok().and_then(|v| v.trim().parse().ok()).filter(|&n: &u64| n > 1).unwrap_or(16))
+}
+
+/// Looks in a row that found a texture as it was before it backs off
+/// ([`hash_backoff`]; `VICTORY_TEXTURE_HASH_BACKOFF_AFTER`, 4).
+fn backoff_after() -> u32 {
+    static N: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+    *N.get_or_init(|| std::env::var("VICTORY_TEXTURE_HASH_BACKOFF_AFTER").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(4u32).max(1))
+}
+
+/// Whether the turn of the texture at `start` in `frame` is one a quiet
+/// texture leaves out ([`hash_backoff`]): its turns, counted by the frame
+/// and the address as the turns themselves are (`hash_every` frames apart),
+/// are taken one in `every` once `quiet` reached `after`.
+fn turn_skipped(frame: u64, start: usize, quiet: u32, after: u32, every: u64, hash_every: u64) -> bool {
+    quiet >= after && !(frame.wrapping_add((start >> 16) as u64) / hash_every).is_multiple_of(every)
 }
 
 /// Whether a guarded texture whose memory the hash found changed although
@@ -1606,7 +1657,7 @@ impl Staging {
                 last.hot_until = frame + HOT_FRAMES;
             }
             let hot = hot_textures() && frame < last.hot_until;
-            if !exact && unwritten && !should_blind_hash(frame, start, hot, last.blind_frame) {
+            if !exact && unwritten && !should_blind_hash(frame, start, hot, last.blind_frame, last.quiet) {
                 return 0;
             }
             blind = unwritten;
@@ -1615,6 +1666,7 @@ impl Staging {
         let found_blind = |last: &mut Last| {
             if blind {
                 last.blind_frame = 0;
+                last.quiet = 0;
                 if hot_textures() {
                     last.hot_until = crate::frame::current() + HOT_FRAMES;
                     #[cfg(feature = "diagnostics")]
@@ -1625,6 +1677,7 @@ impl Staging {
         let note_blind_unchanged = |last: &mut Last| {
             if blind {
                 last.blind_frame = guard_frame.saturating_add(1);
+                last.quiet = last.quiet.saturating_add(1).min(u32::MAX - 1);
             }
         };
         // From here on the texture's memory may be read in place. Held until
@@ -2566,16 +2619,37 @@ mod allocation_costs {
     fn blind_hash_dedups_within_frame() {
         let start = 0usize;
         // Hot texture: first check in frame 10 runs, second check in frame 10 skips.
-        assert!(should_blind_hash(10, start, true, 0));
-        assert!(!should_blind_hash(10, start, true, 11));
+        assert!(should_blind_hash(10, start, true, 0, 0));
+        assert!(!should_blind_hash(10, start, true, 11, 0));
         // Next frame runs again while hot.
-        assert!(should_blind_hash(11, start, true, 11));
+        assert!(should_blind_hash(11, start, true, 11, 0));
 
         // Cooled texture: staggered 8-frame turn, deduped within the same frame.
-        assert!(should_blind_hash(16, start, false, 0));
-        assert!(!should_blind_hash(16, start, false, 17));
-        assert!(!should_blind_hash(17, start, false, 17));
-        assert!(should_blind_hash(24, start, false, 17));
+        assert!(should_blind_hash(16, start, false, 0, 0));
+        assert!(!should_blind_hash(16, start, false, 17, 0));
+        assert!(!should_blind_hash(17, start, false, 17, 0));
+        assert!(should_blind_hash(24, start, false, 17, 0));
+    }
+
+    /// A quiet texture (enough unchanged looks in a row) keeps only one turn
+    /// in `N`; a look that found it as it was on its turn still counts, and
+    /// a hot texture never backs off.
+    #[test]
+    fn blind_hash_backoff_skips_quiet_turns() {
+        use super::{backoff_after, backoff_every, turn_skipped};
+        let start = 0usize;
+        let (after, every) = (backoff_after(), backoff_every());
+        assert_eq!((after, every), (4, 16));
+        // Below `after` nothing is skipped.
+        assert!(!turn_skipped(128, start, 3, after, every, super::HASH_EVERY));
+        // The texture's turn (its 128th hashed frame boundary, start 0) runs even when quiet.
+        assert!(!turn_skipped(128, start, 4, after, every, super::HASH_EVERY));
+        // Off-turns are skipped once quiet.
+        assert!(turn_skipped(16, start, 4, after, every, super::HASH_EVERY));
+        assert!(turn_skipped(24, start, 4, after, every, super::HASH_EVERY));
+        // Hot textures are checked every frame regardless of quiet.
+        assert!(should_blind_hash(24, start, true, 0, 4));
+        assert!(!should_blind_hash(24, start, false, 0, 4));
     }
     use windows::Win32::Graphics::Direct3D12::*;
     use windows::Win32::Graphics::Dxgi::Common::*;

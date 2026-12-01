@@ -142,6 +142,19 @@ struct Card {
     me: std::sync::OnceLock<std::sync::Weak<Shadow>>,
     /// The buffers' bytes (the title buffer's, rounded up to 64 KiB).
     size: u64,
+    /// How many compares in a row of this copy's card side found nothing
+    /// changed (`crate::host::compare_backoff`): once it reaches the
+    /// threshold the compare of the copy is left out of most submissions'
+    /// plans, and the count goes back to zero when a compare finds a
+    /// difference.
+    settle: std::sync::atomic::AtomicU32,
+}
+
+impl Card {
+    /// The compare's settle counter of the copy ([`Self::settle`]).
+    pub(crate) fn settle(&self) -> &std::sync::atomic::AtomicU32 {
+        &self.settle
+    }
 }
 
 /// Whether the host copies of big title buffers are in the card's own
@@ -5372,6 +5385,13 @@ impl Shadow {
         self.card.as_ref().is_some_and(|c| c.before.get().is_some())
     }
 
+    /// The compare's settle counter of this card copy
+    /// ([`Card::settle`]; `None` for a copy not in the card's memory).
+    #[inline]
+    pub(crate) fn card_settle(&self) -> Option<&std::sync::atomic::AtomicU32> {
+        self.card.as_ref().map(|c| c.settle())
+    }
+
     /// Lock-free cached GPU virtual address of this card copy's `before`
     /// hash buffer, if created.
     #[inline]
@@ -5621,6 +5641,7 @@ impl Shadow {
                 sent: Mutex::default(),
                 touched: Default::default(),
                 me: std::sync::OnceLock::new(),
+settle: std::sync::atomic::AtomicU32::new(0),
                 size: len.next_multiple_of(PIECE as u64),
             });
         }
@@ -5785,6 +5806,7 @@ mod land_tests {
             sent: Mutex::default(),
                 touched: Default::default(),
                 me: std::sync::OnceLock::new(),
+settle: std::sync::atomic::AtomicU32::new(0),
             size: len as u64,
         });
         Some(shadow)
@@ -6233,6 +6255,7 @@ fn lookup(address: u64, len: u64, any: bool) -> Option<Arc<Shadow>> {
                     sent: Mutex::default(),
                 touched: Default::default(),
                 me: std::sync::OnceLock::new(),
+settle: std::sync::atomic::AtomicU32::new(0),
                     size,
                 };
                 (on_card, Some(card))
@@ -6463,6 +6486,7 @@ pub(crate) fn by_address(start: u64, len: u64) -> Option<Arc<Shadow>> {
         sent: Mutex::default(),
         touched: Default::default(),
         me: std::sync::OnceLock::new(),
+settle: std::sync::atomic::AtomicU32::new(0),
         size: len,
     });
     let shadow = Arc::new(shadow);
@@ -6554,6 +6578,7 @@ fn loose(address: u64, end: u64, unsized_ask: bool, any: bool) -> Option<Arc<Sha
                 sent: Mutex::default(),
                 touched: Default::default(),
                 me: std::sync::OnceLock::new(),
+settle: std::sync::atomic::AtomicU32::new(0),
                 size: len,
             };
             (on_card, Some(card))
