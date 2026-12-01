@@ -10611,9 +10611,9 @@ impl Batch {
             due.len(),
             move |i| due[i].refresh(),
             spans.len(),
-            32,
+            128,
             move |start, end| {
-                let mut need = [0usize; 32];
+                let mut need = [0usize; 128];
                 let mut need_len = 0usize;
                 // The many were filtered before the asking ([`wide_chunks`]
                 // above, Leila 0030); what survives is refreshed as asked.
@@ -10859,7 +10859,7 @@ impl Batch {
                     0,
                     |_| {},
                     refreshes.len(),
-                    32,
+                    128,
                     move |start, end| {
                         for (shadow, from, to) in &refreshes[start..end] {
                             Self::update(shadow, *from, *to);
