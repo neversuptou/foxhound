@@ -1409,12 +1409,26 @@ fn outside_sorted_into(from: usize, to: usize, skip: &[(usize, usize)], out: &mu
 }
 
 fn push_dirty_runs(dirty: &mut Vec<(usize, usize)>, runs: impl IntoIterator<Item = (usize, usize)>) {
+    // Word-granular diffing hands in thousands of runs a frame with gaps of
+    // a few bytes between them (a scene sent up 32 MB in 32,887 ranges:
+    // 16.1 ms of the submitting thread, most of it the per-range work).
+    // Runs joined across a gap only add bytes that are already the title's
+    // own (`VICTORY_DIRTY_JOIN`, the gap in bytes, 0: as before).
+    static JOIN: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    let join = *JOIN.get_or_init(|| {
+        std::env::var("VICTORY_DIRTY_JOIN")
+            .ok()
+            .and_then(|v| v.trim().parse().ok())
+            .unwrap_or(64usize)
+    });
     for (from, to) in runs {
         if from >= to {
             continue;
         }
         match dirty.last_mut() {
-            Some(last) if from <= last.1 && to >= last.0 => *last = (last.0.min(from), last.1.max(to)),
+            Some(last) if from <= last.1.saturating_add(join) && to >= last.0 => {
+                *last = (last.0.min(from), last.1.max(to))
+            }
             _ => dirty.push((from, to)),
         }
     }
@@ -1444,8 +1458,19 @@ mod relay_tests {
     #[test]
     fn push_dirty_runs_coalesces_adjacent_and_overlapping_ranges() {
         let mut dirty = Vec::new();
-        push_dirty_runs(&mut dirty, [(10, 20), (20, 30), (25, 40), (50, 50), (60, 70), (55, 65)]);
-        assert_eq!(dirty, vec![(10, 40), (55, 70)]);
+        // (Gaps wider than the join, so only adjacency and overlap speak here.)
+        push_dirty_runs(&mut dirty, [(10, 20), (20, 30), (25, 40), (200, 210), (195, 205)]);
+        assert_eq!(dirty, vec![(10, 40), (195, 210)]);
+    }
+
+    /// Runs with small gaps between them join across the gap (the bytes in
+    /// between are the title's own), so a frame's thousands of word runs
+    /// become a handful of ranges.
+    #[test]
+    fn push_dirty_runs_joins_across_small_gaps() {
+        let mut dirty = Vec::new();
+        push_dirty_runs(&mut dirty, [(10, 20), (24, 30), (100, 110), (300, 310)]);
+        assert_eq!(dirty, vec![(10, 30), (100, 110), (300, 310)]);
     }
 
     /// A range two flights declared is free only when both are done, in
