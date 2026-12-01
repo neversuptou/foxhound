@@ -9144,17 +9144,19 @@ impl HostList {
         #[cfg(feature = "diagnostics")]
         use crate::copystat::{C, add};
         // The time and the bytes of the copies and fills, some 13,000 a
-        // frame between 20,000 refreshes: summed here and added once.
-        let (mut us, mut bytes) = (std::time::Duration::ZERO, 0u64);
+        // frame between 20,000 refreshes: the whole loop is timed once,
+        // not every step of it (a clock read a step was some 25,000 of
+        // them a frame).
+        let loop_started = std::time::Instant::now();
+        let mut bytes = 0u64;
         #[cfg(feature = "diagnostics")]
         let (mut copies, mut refreshes, mut refreshed) = (0u64, 0u64, 0u64);
         for (i, step) in self.deferred().copies.iter().enumerate() {
             if matches!(step, Step::Copy(..) | Step::Fill(..)) && taken(i) {
                 continue;
             }
-            let (started, copied) = match step {
+            let copied = match step {
                 &Step::Copy(dst, src, len) => {
-                    let started = std::time::Instant::now();
                     #[cfg(feature = "diagnostics")]
                     {
                         copies += 1;
@@ -9175,7 +9177,7 @@ impl HostList {
                     if send::own() {
                         crate::shadow::send_copied(dst, len);
                     }
-                    (started, len)
+                    len
                 }
                 &Step::Fill(dst, src, len, _) => {
                     #[cfg(feature = "diagnostics")]
@@ -9188,12 +9190,10 @@ impl HostList {
                         bytes += len as u64;
                         continue;
                     }
-                    let started = std::time::Instant::now();
                     copy_mapped(dst as *mut u8, src as *const u8, len, false);
-                    (started, len)
+                    len
                 }
                 Step::Placed(p) => {
-                    let started = std::time::Instant::now();
                     if crate::heap_marks::on() && crate::descriptor::in_shader_heap(p.dst, p.len) {
                         crate::heap_marks::prep_wrote();
                     }
@@ -9205,7 +9205,7 @@ impl HostList {
                     if let Some(bytes) = p.prepare(free) {
                         batch.placed.push((p.shadow.clone(), p.dst, bytes));
                     }
-                    (started, p.len)
+                    p.len
                 }
                 Step::Refresh(shadow, address, len) => {
                     #[cfg(feature = "diagnostics")]
@@ -9268,16 +9268,14 @@ impl HostList {
                     continue;
                 }
                 Step::Plane((_, len), fill) => {
-                    let started = std::time::Instant::now();
                     fill();
-                    PREPARING[2].fetch_add(started.elapsed().as_micros() as u64, Ordering::Relaxed);
                     PREPARING[3].fetch_add(*len as u64, Ordering::Relaxed);
                     continue;
                 }
             };
-            us += started.elapsed();
             bytes += copied as u64;
         }
+        let us = loop_started.elapsed();
         PREPARING[0].fetch_add(us.as_micros() as u64, Ordering::Relaxed);
         PREPARING[1].fetch_add(bytes, Ordering::Relaxed);
         SPLIT[7].fetch_add(us.as_nanos() as u64, Ordering::Relaxed);
@@ -10130,11 +10128,12 @@ impl Batch {
             crate::watch::ask_ahead(&ranges);
         }
         FLUSHES[3].fetch_add(spans.len() as u64, Ordering::Relaxed);
+        let chunk = if many { 32 } else { 1 };
         crate::shadow::wide_chunks(
             due.len(),
             move |i| due[i].refresh(),
             spans.len(),
-            32,
+            chunk,
             move |start, end| {
                 let mut need = [0usize; 32];
                 let mut need_len = 0usize;
@@ -10158,9 +10157,18 @@ impl Batch {
                 if skipped > 0 {
                     FLUSHES[2].fetch_add(skipped, Ordering::Relaxed);
                 }
+                let mut copied = 0u64;
                 for &idx in &need[..need_len] {
                     let (shadow, from, to) = &spans[idx];
-                    Self::update(shadow, *from, *to);
+                    let bytes = shadow.update(*from, *to - *from) as u64;
+                    copied += bytes;
+                    #[cfg(feature = "diagnostics")]
+                    if bytes > 0 {
+                        crate::copystat::range(shadow.id, *from, bytes);
+                    }
+                }
+                if copied > 0 {
+                    PREPARING[1].fetch_add(copied, Ordering::Relaxed);
                 }
             },
         );
@@ -10316,11 +10324,12 @@ impl Batch {
             if light {
                 let refreshes = std::mem::take(&mut self.refreshes);
                 let many = refreshes.len() > FEW;
+                let chunk = if many { 32 } else { 1 };
                 crate::shadow::wide_chunks(
                     0,
                     |_| {},
                     refreshes.len(),
-                    32,
+                    chunk,
                     move |start, end| {
                         let mut need = [0usize; 32];
                         let mut need_len = 0usize;
@@ -10344,9 +10353,18 @@ impl Batch {
                         if skipped > 0 {
                             FLUSHES[2].fetch_add(skipped, Ordering::Relaxed);
                         }
+                        let mut copied = 0u64;
                         for &idx in &need[..need_len] {
                             let (shadow, from, to) = &refreshes[idx];
-                            Self::update(shadow, *from, *to);
+                            let bytes = shadow.update(*from, *to - *from) as u64;
+                            copied += bytes;
+                            #[cfg(feature = "diagnostics")]
+                            if bytes > 0 {
+                                crate::copystat::range(shadow.id, *from, bytes);
+                            }
+                        }
+                        if copied > 0 {
+                            PREPARING[1].fetch_add(copied, Ordering::Relaxed);
                         }
                     },
                 );
