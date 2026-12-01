@@ -602,12 +602,34 @@ impl Hub {
     fn start(source: Box<dyn Source>) -> &'static Hub {
         let hub = Hub::new(source, one_pad());
         hub.poll();
-        std::thread::spawn(move || {
-            loop {
-                std::thread::sleep(POLL);
-                hub.poll();
-            }
-        });
+        std::thread::Builder::new()
+            .name("victory-input".to_owned())
+            .spawn(move || {
+                // The mouse's deltas bunch up into jerks when the title's
+                // own threads starve this one: above normal, so a frame's
+                // work never holds the readings back (`SetThreadPriority`
+                // directly; the helper priorities of `victory-gpu` are not
+                // this crate's). The sleep between polls is
+                // `VICTORY_INPUT_POLL_MS` (1 to 100; 8 ms as before).
+                // SAFETY: the calling thread's pseudo-handle; a priority.
+                unsafe {
+                    windows_sys::Win32::System::Threading::SetThreadPriority(
+                        windows_sys::Win32::System::Threading::GetCurrentThread(),
+                        1, // THREAD_PRIORITY_ABOVE_NORMAL
+                    );
+                }
+                let poll = std::env::var("VICTORY_INPUT_POLL_MS")
+                    .ok()
+                    .and_then(|v| v.trim().parse::<u64>().ok())
+                    .filter(|&n| (1..=100).contains(&n))
+                    .map(std::time::Duration::from_millis)
+                    .unwrap_or(POLL);
+                loop {
+                    std::thread::sleep(poll);
+                    hub.poll();
+                }
+            })
+            .ok();
         hub
     }
 
