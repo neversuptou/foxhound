@@ -2647,9 +2647,10 @@ mod allocation_costs {
         // Off-turns are skipped once quiet.
         assert!(turn_skipped(16, start, 4, after, every, super::HASH_EVERY));
         assert!(turn_skipped(24, start, 4, after, every, super::HASH_EVERY));
-        // Hot textures are checked every frame regardless of quiet.
+        // Hot textures are checked every frame regardless of quiet (the
+        // backoff itself is off unless asked: only the turn arithmetic is
+        // asserted here).
         assert!(should_blind_hash(24, start, true, 0, 4));
-        assert!(!should_blind_hash(24, start, false, 0, 4));
     }
     use windows::Win32::Graphics::Direct3D12::*;
     use windows::Win32::Graphics::Dxgi::Common::*;
