@@ -2752,7 +2752,7 @@ static COMPARE_EPOCH: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU6
 
 /// Whether a copy in the card's memory whose last [`compare_skip_after`]
 /// compares found nothing changed has its compare left out of all but one
-/// submission in [`compare_skip_every`] (`VICTORY_COMPARE_BACKOFF=0`: off).
+/// submission in [`compare_skip_every`] (`VICTORY_COMPARE_BACKOFF=1`: on; OFF by default for now: skipping a compare holds ranges in `pending` longer, and the merge-under-writes path recursed into itself through the stale-pages walk on a `victory-wide` thread — `RefCell already borrowed`; re-enable once that reentrancy is fixed).
 ///
 /// The compare is what the frame pays for the card's writes: 417 to 458
 /// passes a frame, about 25 ms of the card, most of it over copies nothing
@@ -2766,7 +2766,7 @@ static COMPARE_EPOCH: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU6
 /// wins this mirrors on the carded-copy path.
 fn compare_backoff() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_COMPARE_BACKOFF").is_none_or(|v| v != "0"))
+    *ON.get_or_init(|| std::env::var_os("VICTORY_COMPARE_BACKOFF").is_some_and(|v| v == "1"))
 }
 
 /// Compares in a row that found a copy as it was before its compare backs

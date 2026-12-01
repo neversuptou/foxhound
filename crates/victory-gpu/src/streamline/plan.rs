@@ -81,9 +81,11 @@ impl Mode {
 }
 
 /// `VICTORY_DLSS_PRESET`: the DLSS model for every mode (`sl::DLSSPreset`).
+/// The F1 menu saves `auto` here: that is the default preset (0), so accept
+/// it as a synonym rather than refusing the whole run.
 pub fn preset(name: &str) -> Option<u32> {
     Some(match name.trim().to_ascii_lowercase().as_str() {
-        "" | "default" => 0,
+        "" | "default" | "auto" => 0,
         "e" => 5,
         "f" => 6,
         "j" => 10,
