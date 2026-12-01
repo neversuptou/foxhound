@@ -2752,7 +2752,11 @@ static COMPARE_EPOCH: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU6
 
 /// Whether a copy in the card's memory whose last [`compare_skip_after`]
 /// compares found nothing changed has its compare left out of all but one
-/// submission in [`compare_skip_every`] (`VICTORY_COMPARE_BACKOFF=1`: on; OFF by default for now: skipping a compare holds ranges in `pending` longer, and the merge-under-writes path recursed into itself through the stale-pages walk on a `victory-wide` thread — `RefCell already borrowed`; re-enable once that reentrancy is fixed).
+/// submission in [`compare_skip_every`] (`VICTORY_COMPARE_BACKOFF=0`: off).
+/// The reentrancy that skipping once exposed (a merge reaching the heaps'
+/// sweep and back on a `victory-wide` thread) is guarded in
+/// [`crate::shadow::Shadow::merge_under_writes`] now, and its turns are
+/// counted in [`crate::shadow::MERGE_REENTERED`].
 ///
 /// The compare is what the frame pays for the card's writes: 417 to 458
 /// passes a frame, about 25 ms of the card, most of it over copies nothing
@@ -2766,7 +2770,7 @@ static COMPARE_EPOCH: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU6
 /// wins this mirrors on the carded-copy path.
 fn compare_backoff() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_COMPARE_BACKOFF").is_some_and(|v| v == "1"))
+    *ON.get_or_init(|| std::env::var_os("VICTORY_COMPARE_BACKOFF").is_none_or(|v| v != "0"))
 }
 
 /// Compares in a row that found a copy as it was before its compare backs
@@ -11126,9 +11130,11 @@ impl Meter {
             if passes + compares + wc_left > 0.0 {
                 tracing::info!(
                     "our passes over copies in the card's memory per frame: {passes:.0} hash passes over {pieces:.0} pieces after \
-                     ranges were sent up (VICTORY_CARD_REHASH_RUNS=1 joins them: now {}), {compares:.0} compare passes; \
+                     ranges were sent up (VICTORY_CARD_REHASH_RUNS=1 joins them: now {}), {compares:.0} compare passes \
+                     ({reentered:.0} merges turned away by the reentry guard); \
                      {wc_left:.1} MB declared written in write-combined memory left on the card (VICTORY_WC_NO_BACK)",
-                    if rehash_runs() { "on" } else { "off" }
+                    if rehash_runs() { "on" } else { "off" },
+                    reentered = crate::shadow::MERGE_REENTERED.swap(0, Ordering::Relaxed) as f64 / frames,
                 );
             }
         }
