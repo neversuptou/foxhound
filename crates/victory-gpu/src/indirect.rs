@@ -286,7 +286,9 @@ pub(crate) fn amd(device: &ID3D12Device) -> bool {
     vendor(device) == Some(0x1002)
 }
 
-/// Whether `device` is an NVIDIA card's.
+/// Whether `device` is an NVIDIA card's (unused while the wide clamp
+/// covers AMD only; kept for `widest(nvidia)` when that returns).
+#[allow(dead_code)]
 pub(crate) fn nvidia(device: &ID3D12Device) -> bool {
     vendor(device) == Some(0x10DE)
 }

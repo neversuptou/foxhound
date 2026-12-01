@@ -372,6 +372,10 @@ fn carded(shadow: &Arc<Shadow>) {
 /// bytes; the waits for the card the fetches added and their microseconds.
 pub(crate) static CARD_STATS: [AtomicU64; 7] = [const { AtomicU64::new(0) }; 7];
 
+/// Merges turned away because one is already under way on the thread
+/// ([`Shadow::merge_under_writes`]'s guard): each would have been a panic.
+pub(crate) static MERGE_REENTERED: AtomicU64 = AtomicU64::new(0);
+
 pub(crate) fn live_span_bytes() -> u64 {
     CARD_BYTES[0].load(Ordering::Relaxed)
         + WINDOW_CARD_BYTES.load(Ordering::Relaxed)
@@ -4443,6 +4447,25 @@ impl Shadow {
     /// cannot say what was written, a snapshot is missing, or `runs_left`
     /// ran out. Pages done before that stay done.
     pub(crate) fn merge_under_writes(&self, address: usize, len: usize, runs_left: &mut usize) -> bool {
+        // The merge reached the heaps' sweep and back once already (a
+        // `victory-wide` thread: nulling a raw slot flushed a table batch,
+        // whose sweep walked stale pages into another merge): entered again
+        // while a merge of this thread is under way, it only stalls its
+        // caller, which waits for that landing instead.
+        thread_local! {
+            static INSIDE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+        }
+        if INSIDE.get() {
+            MERGE_REENTERED.fetch_add(1, Ordering::Relaxed);
+            return false;
+        }
+        INSIDE.set(true);
+        let merged = self.merge_under_writes_inner(address, len, runs_left);
+        INSIDE.set(false);
+        merged
+    }
+
+    fn merge_under_writes_inner(&self, address: usize, len: usize, runs_left: &mut usize) -> bool {
         let (start, end) = (self.start as usize, (self.start + self.len) as usize);
         let (from, to) = (address.max(start), (address + len).min(end));
         if from >= to {
