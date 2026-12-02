@@ -1107,6 +1107,42 @@ fn card_piece_runs_of(start: usize, len: usize, ranges: &[(usize, usize)]) -> Ve
 }
 
 #[cfg(test)]
+mod bar_room_tests {
+    use super::bar_room_of;
+
+    /// The room from the budget: the least of the asked room, a quarter of the budget, and what is
+    /// left of four fifths of it beside the others in use (the windows' own bytes not counted
+    /// twice).
+    #[test]
+    fn bar_room_goes_by_the_budget() {
+        const MB: u64 = 1 << 20;
+        // A 6 GB budget, 4 GB in use of which 1 GB the windows': 4.8 - 3 = 1.8 GB left, a quarter 1.5 GB.
+        assert_eq!(bar_room_of(2048 * MB, 6144 * MB, 4096 * MB, 1024 * MB), 1536 * MB);
+        // The same card fuller: 4.8 GB - 4.5 GB others = 0.3 GB.
+        assert_eq!(bar_room_of(2048 * MB, 6144 * MB, 5632 * MB, 1024 * MB), 6144 * MB / 10 * 8 - 4608 * MB);
+        // Others past four fifths: no room.
+        assert_eq!(bar_room_of(2048 * MB, 6144 * MB, 6000 * MB, 0), 0);
+        // A 12 GB card with room: the asked 3 GB is held to a quarter of 11,229 MB.
+        assert_eq!(bar_room_of(3072 * MB, 11229 * MB, 4000 * MB, 0), 11229 * MB / 4);
+        // Asked less than all: the asked.
+        assert_eq!(bar_room_of(1024 * MB, 11229 * MB, 4000 * MB, 0), 1024 * MB);
+    }
+}
+
+#[cfg(test)]
+mod guard_tests {
+    use super::{GUARD_EVERY, guard_picks};
+
+    /// The guard keeps one range in 64 whole, the first among them, and no two in a row.
+    #[test]
+    fn the_guard_keeps_one_range_in_sixty_four() {
+        let kept: Vec<u64> = (0..256).filter(|&n| guard_picks(n)).collect();
+        assert_eq!(kept, vec![0, 64, 128, 192]);
+        assert_eq!(GUARD_EVERY, 64);
+    }
+}
+
+#[cfg(test)]
 mod card_tests {
     use super::{CardSpan, PIECE, card_hashed_of, card_piece_of, card_piece_runs_of, card_span_of, joined, joined_piece_runs};
 
@@ -2891,6 +2927,75 @@ pub fn gpu_readonly_noted() -> bool {
     gpu_ro_skip() || gpu_ro_check()
 }
 
+/// `VICTORY_GPU_RO_GUARD=1` (off; only with [`gpu_ro_skip`]): one declared
+/// range in [`GUARD_EVERY`] that touches read-only memory is kept whole, and
+/// the compare after its submission is looked at as [`gpu_ro_check`] looks
+/// at it. A changed piece in read-only memory turns the skip off for the rest
+/// of the run ([`gpu_ro_guard_trip`]), with one warning: a shader did write
+/// such memory, or a piece straddles read-only and writable memory and its
+/// writable part changed (64 KiB pieces); either way the skip stops, which
+/// loses nothing but its saving. Read once.
+pub(crate) fn gpu_ro_guard() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| gpu_ro_skip() && std::env::var_os("VICTORY_GPU_RO_GUARD").is_some_and(|v| v == "1"))
+}
+
+/// [`gpu_ro_guard`]: one range in this many is kept whole.
+const GUARD_EVERY: u64 = 64;
+
+/// [`gpu_ro_guard`] found a changed piece in read-only memory: the skip is off
+/// for the rest of the run.
+static GUARD_TRIPPED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Since the start: ranges touching read-only memory seen by [`gpu_ro_guard`],
+/// those of them kept whole (checked), and the guard's trips (0 or 1).
+pub(crate) static GUARD_STATS: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
+
+/// Whether the skip acts now: [`gpu_ro_skip`], and not turned off by
+/// [`gpu_ro_guard`].
+fn gpu_ro_skip_now() -> bool {
+    gpu_ro_skip() && !GUARD_TRIPPED.load(Ordering::Relaxed)
+}
+
+/// Whether the compare after a submission is looked at for changed pieces in
+/// read-only memory: [`gpu_ro_check`], or [`gpu_ro_guard`] until it trips.
+pub(crate) fn gpu_ro_looked_at() -> bool {
+    gpu_ro_check() || gpu_ro_guard() && !GUARD_TRIPPED.load(Ordering::Relaxed)
+}
+
+/// A changed piece in read-only memory was found with [`gpu_ro_guard`] on:
+/// the skip is off for the rest of the run. True the first time (the caller
+/// warns once).
+pub(crate) fn gpu_ro_guard_trip() -> bool {
+    if gpu_ro_check() || !gpu_ro_guard() {
+        return false;
+    }
+    let first = !GUARD_TRIPPED.swap(true, Ordering::Relaxed);
+    if first {
+        GUARD_STATS[2].fetch_add(1, Ordering::Relaxed);
+    }
+    first
+}
+
+/// [`gpu_ro_guard`]'s choice for a declared range that touches read-only
+/// memory: true for one in [`GUARD_EVERY`] (kept whole).
+fn guard_keeps_whole() -> bool {
+    if !gpu_ro_guard() {
+        return false;
+    }
+    let seen = GUARD_STATS[0].fetch_add(1, Ordering::Relaxed);
+    let keep = guard_picks(seen);
+    if keep {
+        GUARD_STATS[1].fetch_add(1, Ordering::Relaxed);
+    }
+    keep
+}
+
+/// Whether the `seen`-th range (from 0) is one [`gpu_ro_guard`] keeps whole.
+fn guard_picks(seen: u64) -> bool {
+    seen % GUARD_EVERY == 0
+}
+
 /// Bytes shaders were declared to write that [`gpu_ro_skip`] left out, since
 /// the last frame-rate line.
 pub(crate) static GPU_RO_LEFT: AtomicU64 = AtomicU64::new(0);
@@ -4330,13 +4435,17 @@ impl Shadow {
     /// so do copies in place and those whose writes stay on the card, which
     /// keep nothing to compare.)
     pub(crate) fn shader_writes(self: &Arc<Self>, list: &HostList, address: u64, len: u64) {
-        if !gpu_ro_skip() || self.place.is_some() || self.writes_stay_on_card() {
+        if !gpu_ro_skip_now() || self.place.is_some() || self.writes_stay_on_card() {
             return self.gpu_writes(list, address, len);
         }
         let len = len.min(self.left(address));
         let Some(parts) = gpu_writable_parts(address, len) else {
             return self.gpu_writes(list, address, len);
         };
+        // `VICTORY_GPU_RO_GUARD`: one such range in 64 whole, for the compare.
+        if guard_keeps_whole() {
+            return self.gpu_writes(list, address, len);
+        }
         let kept: u64 = parts.iter().map(|&(a, b)| b - a).sum();
         GPU_RO_LEFT.fetch_add(len - kept, Ordering::Relaxed);
         for (a, b) in parts {
