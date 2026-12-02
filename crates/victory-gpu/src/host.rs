@@ -10296,25 +10296,11 @@ impl Batch {
             move |start, end| {
                 let mut need = [0usize; 32];
                 let mut need_len = 0usize;
-                let mut skipped = 0u64;
-                if many {
-                    let j = crate::watch::read_journal();
-                    for (offset, (shadow, from, to)) in spans[start..end].iter().enumerate() {
-                        if shadow.nothing_new_in(&j, *from, *to - *from) {
-                            skipped += 1;
-                        } else {
-                            need[need_len] = start + offset;
-                            need_len += 1;
-                        }
-                    }
-                } else {
-                    for idx in start..end {
-                        need[need_len] = idx;
-                        need_len += 1;
-                    }
-                }
-                if skipped > 0 {
-                    FLUSHES[2].fetch_add(skipped, Ordering::Relaxed);
+                // The many were filtered before the asking ([`wide_chunks`]
+                // above, Leila 0030); what survives is refreshed as asked.
+                for idx in start..end {
+                    need[need_len] = idx;
+                    need_len += 1;
                 }
                 for &idx in &need[..need_len] {
                     let (shadow, from, to) = &spans[idx];
