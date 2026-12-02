@@ -3456,6 +3456,7 @@ impl HostHeap {
                 self.quick_is(f.index, 0);
                 self.made.set(f.index, f.key);
                 self.keep(f.index, kept);
+                self.quick_is(f.index, f.key);
                 #[cfg(feature = "diagnostics")]
                 if f.late.is_some() && was != 0 {
                     same_bytes(was, f.key);
@@ -4537,6 +4538,9 @@ impl HostHeap {
             && let Some(view) = view_at(i, generation)
         {
             return Some(view);
+        }
+        if tag != VIEW_TAG && !for_draw && self.made.get(index) == Some(0) {
+            return None;
         }
         let held = self.made.lock(index);
         let shown = self.made.get(index).unwrap_or(0);
