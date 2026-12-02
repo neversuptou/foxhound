@@ -7095,7 +7095,7 @@ impl Host {
             }
             sweep();
             SWEPT.store(now_ms(), Ordering::Relaxed);
-        } else if late_free_present() && now_ms() > SWEPT.load(Ordering::Relaxed) + 1500 {
+        } else if late_free_present() && now_ms() > SWEPT.load(Ordering::Relaxed) + self.sweep_every_ms() {
             // With the present sent ahead nothing else brings a moment
             // with nothing in the air: one is made for the sweep.
             self.settle(&mut submitted, WHY_SYNC);
@@ -10253,17 +10253,19 @@ impl Batch {
             {
                 let (shared, nothing) = (shared.clone(), nothing.clone());
                 crate::shadow::wide_chunks(
+                    0,
+                    |_| {},
                     all,
-                    move |i| {
-                        let (shadow, from, to) = &shared[i];
+                    64,
+                    move |start, end| {
                         let j = crate::watch::read_journal();
-                        if shadow.nothing_new_in(&j, *from, *to - *from) {
-                            nothing[i].store(true, Ordering::Relaxed);
+                        for i in start..end {
+                            let (shadow, from, to) = &shared[i];
+                            if shadow.nothing_new_in(&j, *from, *to - *from) {
+                                nothing[i].store(true, Ordering::Relaxed);
+                            }
                         }
                     },
-                    0,
-                    64,
-                    |_, _| {},
                 );
             }
             let mut shared = std::sync::Arc::try_unwrap(shared).unwrap_or_else(|s| (*s).clone());
@@ -10445,17 +10447,19 @@ impl Batch {
                 {
                     let (shared, nothing) = (shared.clone(), nothing.clone());
                     crate::shadow::wide_chunks(
+                        0,
+                        |_| {},
                         all,
-                        move |i| {
-                            let (shadow, from, to) = &shared[i];
+                        64,
+                        move |start, end| {
                             let j = crate::watch::read_journal();
-                            if shadow.nothing_new_in(&j, *from, *to - *from) {
-                                nothing[i].store(true, Ordering::Relaxed);
+                            for i in start..end {
+                                let (shadow, from, to) = &shared[i];
+                                if shadow.nothing_new_in(&j, *from, *to - *from) {
+                                    nothing[i].store(true, Ordering::Relaxed);
+                                }
                             }
                         },
-                        0,
-                        64,
-                        |_, _| {},
                     );
                 }
                 let mut shared = std::sync::Arc::try_unwrap(shared).unwrap_or_else(|s| (*s).clone());
@@ -10493,37 +10497,14 @@ impl Batch {
             FLUSHES[3].fetch_add(self.refreshes.len() as u64, Ordering::Relaxed);
             if light {
                 let refreshes = std::mem::take(&mut self.refreshes);
-                let many = refreshes.len() > FEW;
+                // Already filtered by `nothing_new_in` above (before `ask_ahead`).
                 crate::shadow::wide_chunks(
                     0,
                     |_| {},
                     refreshes.len(),
                     32,
                     move |start, end| {
-                        let mut need = [0usize; 32];
-                        let mut need_len = 0usize;
-                        let mut skipped = 0u64;
-                        if many {
-                            let j = crate::watch::read_journal();
-                            for (offset, (shadow, from, to)) in refreshes[start..end].iter().enumerate() {
-                                if shadow.nothing_new_in(&j, *from, *to - *from) {
-                                    skipped += 1;
-                                } else {
-                                    need[need_len] = start + offset;
-                                    need_len += 1;
-                                }
-                            }
-                        } else {
-                            for idx in start..end {
-                                need[need_len] = idx;
-                                need_len += 1;
-                            }
-                        }
-                        if skipped > 0 {
-                            FLUSHES[2].fetch_add(skipped, Ordering::Relaxed);
-                        }
-                        for &idx in &need[..need_len] {
-                            let (shadow, from, to) = &refreshes[idx];
+                        for (shadow, from, to) in &refreshes[start..end] {
                             Self::update(shadow, *from, *to);
                         }
                     },
@@ -12122,6 +12103,39 @@ pub(crate) fn legal_for(flags: u32, state: u32) -> u32 {
 }
 
 impl Host {
+    /// How long between sweeps made behind flights ([`late_free_present`]).
+    /// Each settles everything in the air first. While memory is not pressed
+    /// they come every `VICTORY_SWEEP_EVERY_MS` (15,000 by default; 1,500 as
+    /// before), and every 1.5 s while it is: the PC's memory under the
+    /// residency thresholds ([`crate::residency::pressured`]) or the card's
+    /// use (less the texture pool's free part) at the line textures are made
+    /// up to ([`crate::resource::room_line`]). Looked at twice a second.
+    fn sweep_every_ms(&self) -> u64 {
+        const PRESSED_MS: u64 = 1500;
+        static EVERY: OnceLock<u64> = OnceLock::new();
+        let every = *EVERY.get_or_init(|| {
+            std::env::var("VICTORY_SWEEP_EVERY_MS").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(15_000)
+        });
+        if every <= PRESSED_MS {
+            return every;
+        }
+        static LOOKED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        static PRESSED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+        let now = now_ms();
+        if now >= LOOKED.load(Ordering::Relaxed) + 500 {
+            LOOKED.store(now, Ordering::Relaxed);
+            crate::residency::refresh();
+            let card = self
+                .video_memory()
+                .is_none_or(|[budget, used, ..]| used.saturating_sub(crate::pool::texture_room()) >= crate::resource::room_line(budget));
+            let pressed = crate::residency::pressured() || card;
+            if PRESSED.swap(pressed, Ordering::Relaxed) != pressed {
+                tracing::info!(pressed, every_ms = if pressed { PRESSED_MS } else { every }, "sweeps behind flights");
+            }
+        }
+        if PRESSED.load(Ordering::Relaxed) { PRESSED_MS } else { every }
+    }
+
     /// The card's memory as the system accounts it to this process, in
     /// bytes: the budget and the use of the card's own memory, then of the
     /// PC's memory shared with the card (where the system moves what does

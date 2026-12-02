@@ -45,6 +45,6 @@
 - Вывод: шейдер-патчи Leila исчерпаны. Из их набора остались непортированными 0002/0004/0007/0011/0014/0022/0026-0028 (CPU/VRAM/качество).
 
 ## ОЧЕРЕДЬ ИДЕЙ (по убыванию ценности)
-1. Дочитать замер PLAY-KEYS для 0021+0023+0024 (см. выше).
-2. Leila 0007 (651 строк: sweeps каждые 15с, page-file headroom), 0002 (descriptor-slot gating), 0026-0028 (AVX2 word-runs), 0014 (pipeline preload), 0011 (HDR clamp — чинит чёрное солнце, VISUAL FIX).
-3. Глобально: мердж draw-вызовов в нашем слое (8.7k draws/кадр — большой проект).
+1. Замер текущего билда (фикс чанкинга `wide_chunks` в предфильтре 0030 + убрана повторная проверка `nothing_new_in` в `flush_all` + порт остатка Leila 0007: `sweep_every_ms` 15с + `commit_growth` в `residency.rs`). Примечание: Leila 0026–0028 (`word_runs_avx2_into`, `outside_sorted_into`, `PageMerge`/`UnderSlots`) уже были в дереве.
+2. Leila 0002 (descriptor-slot gating / water light), 0014 (pipeline preload), 0011 (HDR clamp — чинит чёрное солнце, VISUAL FIX), 0022 (8GB neutral textures).
+3. Глобально: мердж draw-вызовов в нашем слое (8.7–13.5k draws/кадр — большой проект).
