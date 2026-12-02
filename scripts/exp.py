@@ -6,7 +6,7 @@ RUNS = r"F:\mine\foxhound\runs"
 os.makedirs(RUNS, exist_ok=True)
 
 def kill():
-    for n in ("victory.exe", "game_scarlett_master.exe"):
+    for n in ("victory.exe", "victory-diag.exe", "game_scarlett_master.exe"):
         subprocess.run(["taskkill", "/F", "/IM", n], capture_output=True)
     subprocess.run(["powershell", "-NoProfile", "-Command",
         "Get-Process | ? {$_.Name -like 'victory_gpu*'} | Stop-Process -Force"], capture_output=True)
@@ -23,6 +23,9 @@ def parse(path):
 def main():
     a = sys.argv[1:]
     secs = 200
+    exe = "victory.exe"
+    if "--exe" in a:
+        i = a.index("--exe"); exe = a[i+1]; del a[i:i+2]
     if "--secs" in a:
         i = a.index("--secs"); secs = int(a[i+1]); del a[i:i+2]
     if a and a[0] == "--parse":
@@ -31,9 +34,14 @@ def main():
         name, ov = a[0], a[1:]
         base = open(os.path.join(GAME, "PLAY-KEYS.cmd"), "rb").read().decode("utf-8", "replace").split("\r\n")
         last = max(i for i, l in enumerate(base) if l.startswith("victory.exe"))
+        base[last] = base[last].replace("victory.exe", exe, 1)
         lines = base[:last] + [f"set {o}" for o in ov] + base[last:]
         cmd = os.path.join(GAME, f"EXP-{name}.cmd")
         open(cmd, "wb").write("\r\n".join(lines).encode("utf-8"))
+        # never kill a game the user is playing: wait until no instance runs (up to 30 min)
+        t0 = time.time()
+        while subprocess.run(["tasklist"], capture_output=True).stdout.lower().count(b"victory") and time.time() - t0 < 1800:
+            time.sleep(10)
         kill(); time.sleep(2)
         subprocess.Popen(["cmd", "/c", cmd], cwd=GAME, creationflags=0x08000000)
         time.sleep(secs); kill(); time.sleep(3)
