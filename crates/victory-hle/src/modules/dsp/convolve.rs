@@ -22,54 +22,216 @@ const TRAILER: u32 = 0xFFFF_ACE1;
 
 /// A complex radix-2 FFT of 2048 points.
 struct Fft {
+    /// Stage-contiguous twiddles for `half = 1, 2, 4, ..., N/2` at offset `half - 1`.
     cos: Vec<f32>,
     sin: Vec<f32>,
-    rev: Vec<u16>,
+    neg_sin: Vec<f32>,
+    /// Bit-reversal swap pairs `(i, rev[i])` with `i < rev[i]`.
+    swaps: Vec<(u16, u16)>,
 }
 
 fn fft() -> &'static Fft {
     static FFT: std::sync::OnceLock<Fft> = std::sync::OnceLock::new();
     FFT.get_or_init(|| {
         let bits = N.trailing_zeros();
-        let rev = (0..N).map(|i| (i.reverse_bits() >> (usize::BITS - bits)) as u16).collect();
-        let (cos, sin) = (0..N / 2)
-            .map(|k| {
-                let a = -2.0 * std::f64::consts::PI * k as f64 / N as f64;
-                (a.cos() as f32, a.sin() as f32)
+        let swaps: Vec<(u16, u16)> = (0..N)
+            .filter_map(|i| {
+                let j = i.reverse_bits() >> (usize::BITS - bits);
+                (i < j).then_some((i as u16, j as u16))
             })
-            .unzip();
-        Fft { cos, sin, rev }
+            .collect();
+        let mut cos = Vec::with_capacity(N - 1);
+        let mut sin = Vec::with_capacity(N - 1);
+        let mut neg_sin = Vec::with_capacity(N - 1);
+        let mut half = 1usize;
+        while half < N {
+            for k in 0..half {
+                let a = -std::f64::consts::PI * k as f64 / half as f64;
+                let s = a.sin() as f32;
+                cos.push(a.cos() as f32);
+                sin.push(s);
+                neg_sin.push(-s);
+            }
+            half *= 2;
+        }
+        Fft { cos, sin, neg_sin, swaps }
     })
 }
 
 impl Fft {
     /// In place; `inverse` flips the sign of the exponent and does not scale.
     fn run(&self, re: &mut [f32; N], im: &mut [f32; N], inverse: bool) {
-        for i in 0..N {
-            let j = self.rev[i] as usize;
-            if i < j {
-                re.swap(i, j);
-                im.swap(i, j);
+        for &(i, j) in &self.swaps {
+            re.swap(i as usize, j as usize);
+            im.swap(i as usize, j as usize);
+        }
+        let sin_tbl = if inverse { &self.neg_sin } else { &self.sin };
+        #[cfg(target_arch = "x86_64")]
+        if std::arch::is_x86_feature_detected!("avx2") && std::arch::is_x86_feature_detected!("fma") {
+            // SAFETY: runtime check confirmed AVX2 + FMA; `re` and `im` have length `N`.
+            unsafe {
+                fft_stages_avx2(re, im, &self.cos, sin_tbl, inverse);
+            }
+            return;
+        }
+        fft_stages_scalar(re, im, &self.cos, sin_tbl, inverse);
+    }
+}
+
+#[inline]
+fn fft_stages_small(re: &mut [f32; N], im: &mut [f32; N], inverse: bool) {
+    // Stage 1: len = 2, half = 1, twiddle = (1, 0).
+    for start in (0..N).step_by(2) {
+        let (ra, rb) = (re[start], re[start + 1]);
+        let (ia, ib) = (im[start], im[start + 1]);
+        re[start] = ra + rb;
+        re[start + 1] = ra - rb;
+        im[start] = ia + ib;
+        im[start + 1] = ia - ib;
+    }
+    // Stage 2: len = 4, half = 2, twiddles = (1, 0) and (0, +/-1).
+    if inverse {
+        for start in (0..N).step_by(4) {
+            let (ra0, rb0) = (re[start], re[start + 2]);
+            let (ia0, ib0) = (im[start], im[start + 2]);
+            re[start] = ra0 + rb0;
+            re[start + 2] = ra0 - rb0;
+            im[start] = ia0 + ib0;
+            im[start + 2] = ia0 - ib0;
+
+            let (ra1, rb1) = (re[start + 1], re[start + 3]);
+            let (ia1, ib1) = (im[start + 1], im[start + 3]);
+            re[start + 1] = ra1 - ib1;
+            re[start + 3] = ra1 + ib1;
+            im[start + 1] = ia1 + rb1;
+            im[start + 3] = ia1 - rb1;
+        }
+    } else {
+        for start in (0..N).step_by(4) {
+            let (ra0, rb0) = (re[start], re[start + 2]);
+            let (ia0, ib0) = (im[start], im[start + 2]);
+            re[start] = ra0 + rb0;
+            re[start + 2] = ra0 - rb0;
+            im[start] = ia0 + ib0;
+            im[start + 2] = ia0 - ib0;
+
+            let (ra1, rb1) = (re[start + 1], re[start + 3]);
+            let (ia1, ib1) = (im[start + 1], im[start + 3]);
+            re[start + 1] = ra1 + ib1;
+            re[start + 3] = ra1 - ib1;
+            im[start + 1] = ia1 - rb1;
+            im[start + 3] = ia1 + rb1;
+        }
+    }
+}
+
+fn fft_stages_scalar(re: &mut [f32; N], im: &mut [f32; N], cos: &[f32], sin: &[f32], inverse: bool) {
+    fft_stages_small(re, im, inverse);
+    let mut half = 4;
+    while half < N {
+        let len = half * 2;
+        let wrs = &cos[half - 1..half - 1 + half];
+        let wis = &sin[half - 1..half - 1 + half];
+        for start in (0..N).step_by(len) {
+            for k in 0..half {
+                let (wr, wi) = (wrs[k], wis[k]);
+                let (a, b) = (start + k, start + k + half);
+                let tr = re[b] * wr - im[b] * wi;
+                let ti = re[b] * wi + im[b] * wr;
+                re[b] = re[a] - tr;
+                im[b] = im[a] - ti;
+                re[a] += tr;
+                im[a] += ti;
             }
         }
-        let sign = if inverse { -1.0 } else { 1.0 };
-        let mut len = 2;
-        while len <= N {
-            let half = len / 2;
-            let step = N / len;
-            for start in (0..N).step_by(len) {
-                for k in 0..half {
-                    let (wr, wi) = (self.cos[k * step], sign * self.sin[k * step]);
-                    let (a, b) = (start + k, start + k + half);
-                    let (br, bi) = (re[b] * wr - im[b] * wi, re[b] * wi + im[b] * wr);
-                    re[b] = re[a] - br;
-                    im[b] = im[a] - bi;
-                    re[a] += br;
-                    im[a] += bi;
+        half = len;
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2,fma")]
+unsafe fn fft_stages_avx2(re: &mut [f32; N], im: &mut [f32; N], cos: &[f32], sin: &[f32], inverse: bool) {
+    use std::arch::x86_64::*;
+
+    fft_stages_small(re, im, inverse);
+
+    let rp = re.as_mut_ptr();
+    let ip = im.as_mut_ptr();
+
+    // Stage 3: len = 8, half = 4 (4-wide SSE/AVX butterfly).
+    let wr = unsafe { _mm_loadu_ps(cos.as_ptr().add(3)) };
+    let wi = unsafe { _mm_loadu_ps(sin.as_ptr().add(3)) };
+    for start in (0..N).step_by(8) {
+        unsafe {
+            let ra = _mm_loadu_ps(rp.add(start));
+            let ia = _mm_loadu_ps(ip.add(start));
+            let rb = _mm_loadu_ps(rp.add(start + 4));
+            let ib = _mm_loadu_ps(ip.add(start + 4));
+            let tr = _mm_fmsub_ps(rb, wr, _mm_mul_ps(ib, wi));
+            let ti = _mm_fmadd_ps(rb, wi, _mm_mul_ps(ib, wr));
+            _mm_storeu_ps(rp.add(start), _mm_add_ps(ra, tr));
+            _mm_storeu_ps(ip.add(start), _mm_add_ps(ia, ti));
+            _mm_storeu_ps(rp.add(start + 4), _mm_sub_ps(ra, tr));
+            _mm_storeu_ps(ip.add(start + 4), _mm_sub_ps(ia, ti));
+        }
+    }
+
+    // Stages 4..: len >= 16, half >= 8 (8-wide AVX2+FMA butterflies).
+    let mut half = 8usize;
+    while half < N {
+        let len = half * 2;
+        let wrp = unsafe { cos.as_ptr().add(half - 1) };
+        let wip = unsafe { sin.as_ptr().add(half - 1) };
+        for start in (0..N).step_by(len) {
+            let mut k = 0usize;
+            while k < half {
+                unsafe {
+                    let wr = _mm256_loadu_ps(wrp.add(k));
+                    let wi = _mm256_loadu_ps(wip.add(k));
+                    let ra = _mm256_loadu_ps(rp.add(start + k));
+                    let ia = _mm256_loadu_ps(ip.add(start + k));
+                    let rb = _mm256_loadu_ps(rp.add(start + k + half));
+                    let ib = _mm256_loadu_ps(ip.add(start + k + half));
+                    let tr = _mm256_fmsub_ps(rb, wr, _mm256_mul_ps(ib, wi));
+                    let ti = _mm256_fmadd_ps(rb, wi, _mm256_mul_ps(ib, wr));
+                    _mm256_storeu_ps(rp.add(start + k), _mm256_add_ps(ra, tr));
+                    _mm256_storeu_ps(ip.add(start + k), _mm256_add_ps(ia, ti));
+                    _mm256_storeu_ps(rp.add(start + k + half), _mm256_sub_ps(ra, tr));
+                    _mm256_storeu_ps(ip.add(start + k + half), _mm256_sub_ps(ia, ti));
                 }
+                k += 8;
             }
-            len *= 2;
         }
+        half = len;
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2,fma")]
+unsafe fn mac_bins_avx2(re: &mut [f32], im: &mut [f32], xr: &[f32], xi: &[f32], hr: &[f32], hi: &[f32]) {
+    use std::arch::x86_64::*;
+
+    let rp = re.as_mut_ptr();
+    let ip = im.as_mut_ptr();
+    let xrp = xr.as_ptr();
+    let xip = xi.as_ptr();
+    let hrp = hr.as_ptr();
+    let hip = hi.as_ptr();
+    let mut b = 0usize;
+    while b < B {
+        unsafe {
+            let ar = _mm256_loadu_ps(xrp.add(b));
+            let ai = _mm256_loadu_ps(xip.add(b));
+            let br = _mm256_loadu_ps(hrp.add(b));
+            let bi = _mm256_loadu_ps(hip.add(b));
+            let yr = _mm256_loadu_ps(rp.add(b));
+            let yi = _mm256_loadu_ps(ip.add(b));
+            let yr = _mm256_fnmadd_ps(ai, bi, _mm256_fmadd_ps(ar, br, yr));
+            let yi = _mm256_fmadd_ps(ai, br, _mm256_fmadd_ps(ar, bi, yi));
+            _mm256_storeu_ps(rp.add(b), yr);
+            _mm256_storeu_ps(ip.add(b), yi);
+        }
+        b += 8;
     }
 }
 
@@ -151,11 +313,21 @@ impl Convolver {
         // sum over k of X[t-k] * H[k]
         let mut yr = [0f32; N];
         let mut yi = [0f32; N];
+        #[cfg(target_arch = "x86_64")]
+        let use_avx2 = std::arch::is_x86_feature_detected!("avx2") && std::arch::is_x86_feature_detected!("fma");
         for k in 0..self.parts {
             let x = ((self.head + self.parts - k) % self.parts) * B;
             let h = k * B;
             let (xr, xi) = (&self.x_re[x..x + B], &self.x_im[x..x + B]);
             let (hr, hi) = (&self.h_re[h..h + B], &self.h_im[h..h + B]);
+            #[cfg(target_arch = "x86_64")]
+            if use_avx2 {
+                // SAFETY: runtime check confirmed AVX2 + FMA; all slices have length `B` (1024).
+                unsafe {
+                    mac_bins_avx2(&mut yr[..B], &mut yi[..B], xr, xi, hr, hi);
+                }
+                continue;
+            }
             for bin in 0..B {
                 yr[bin] += xr[bin] * hr[bin] - xi[bin] * hi[bin];
                 yi[bin] += xr[bin] * hi[bin] + xi[bin] * hr[bin];
