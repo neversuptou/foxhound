@@ -2788,11 +2788,11 @@ fn compare_skip_after() -> u32 {
 }
 
 /// One submission in this many still compares a backed-off piece
-/// (`VICTORY_COMPARE_BACKOFF_EVERY`, 4): a changed piece shows at most
-/// `every - 1` submissions (under 100 ms at 60 fps) late.
+/// (`VICTORY_COMPARE_BACKOFF_EVERY`, 2): a changed piece shows at most
+/// one submission late.
 fn compare_skip_every() -> u64 {
     static N: OnceLock<u64> = OnceLock::new();
-    *N.get_or_init(|| std::env::var("VICTORY_COMPARE_BACKOFF_EVERY").ok().and_then(|v| v.trim().parse().ok()).filter(|&n: &u64| n > 1).unwrap_or(4))
+    *N.get_or_init(|| std::env::var("VICTORY_COMPARE_BACKOFF_EVERY").ok().and_then(|v| v.trim().parse().ok()).filter(|&n: &u64| n > 1).unwrap_or(2))
 }
 
 /// Whether this submission leaves the piece's compare out
@@ -10244,29 +10244,36 @@ impl Batch {
         let all = spans.len();
         if many {
             // Those known to copy nothing are looked at first (Leila 0030:
-            // very many, on all the threads), so the asking ahead takes in
+            // very many, on the wide threads), so the asking ahead takes in
             // only what may copy.
-            let nothing: Vec<std::sync::atomic::AtomicBool> =
-                (0..all).map(|_| std::sync::atomic::AtomicBool::new(false)).collect();
-            std::thread::scope(|scope| {
-                for (ci, chunk) in spans.chunks(64).enumerate() {
-                    let nothing = &nothing;
-                    scope.spawn(move || {
+            let shared = std::sync::Arc::new(std::mem::take(&mut spans));
+            let nothing: std::sync::Arc<Vec<std::sync::atomic::AtomicBool>> = std::sync::Arc::new(
+                (0..all).map(|_| std::sync::atomic::AtomicBool::new(false)).collect(),
+            );
+            {
+                let (shared, nothing) = (shared.clone(), nothing.clone());
+                crate::shadow::wide_chunks(
+                    all,
+                    move |i| {
+                        let (shadow, from, to) = &shared[i];
                         let j = crate::watch::read_journal();
-                        for (k, (shadow, from, to)) in chunk.iter().enumerate() {
-                            if shadow.nothing_new_in(&j, *from, *to - *from) {
-                                nothing[ci * 64 + k].store(true, Ordering::Relaxed);
-                            }
+                        if shadow.nothing_new_in(&j, *from, *to - *from) {
+                            nothing[i].store(true, Ordering::Relaxed);
                         }
-                    });
-                }
-            });
+                    },
+                    0,
+                    64,
+                    |_, _| {},
+                );
+            }
+            let mut shared = std::sync::Arc::try_unwrap(shared).unwrap_or_else(|s| (*s).clone());
             let mut at = 0;
-            spans.retain(|_| {
+            shared.retain(|_| {
                 let keep = !nothing[at].load(Ordering::Relaxed);
                 at += 1;
                 keep
             });
+            spans = shared;
             FLUSHES[2].fetch_add((all - spans.len()) as u64, Ordering::Relaxed);
         } else {
             {
@@ -10442,31 +10449,37 @@ impl Batch {
                     self.refreshes.retain(|(shadow, from, to)| !shadow.nothing_new_in(&j, *from, *to - *from));
                 }
             } else {
-                // (Leila 0030): a frame's many are looked at on all the
+                // (Leila 0030): a frame's many are looked at on the wide
                 // threads, before the asking, so it takes in only what may
                 // copy.
-                let refreshes = &self.refreshes;
-                let nothing: Vec<std::sync::atomic::AtomicBool> =
-                    (0..all).map(|_| std::sync::atomic::AtomicBool::new(false)).collect();
-                std::thread::scope(|scope| {
-                    for (ci, chunk) in refreshes.chunks(64).enumerate() {
-                        let nothing = &nothing;
-                        scope.spawn(move || {
+                let shared = std::sync::Arc::new(std::mem::take(&mut self.refreshes));
+                let nothing: std::sync::Arc<Vec<std::sync::atomic::AtomicBool>> = std::sync::Arc::new(
+                    (0..all).map(|_| std::sync::atomic::AtomicBool::new(false)).collect(),
+                );
+                {
+                    let (shared, nothing) = (shared.clone(), nothing.clone());
+                    crate::shadow::wide_chunks(
+                        all,
+                        move |i| {
+                            let (shadow, from, to) = &shared[i];
                             let j = crate::watch::read_journal();
-                            for (k, (shadow, from, to)) in chunk.iter().enumerate() {
-                                if shadow.nothing_new_in(&j, *from, *to - *from) {
-                                    nothing[ci * 64 + k].store(true, Ordering::Relaxed);
-                                }
+                            if shadow.nothing_new_in(&j, *from, *to - *from) {
+                                nothing[i].store(true, Ordering::Relaxed);
                             }
-                        });
-                    }
-                });
+                        },
+                        0,
+                        64,
+                        |_, _| {},
+                    );
+                }
+                let mut shared = std::sync::Arc::try_unwrap(shared).unwrap_or_else(|s| (*s).clone());
                 let mut at = 0;
-                self.refreshes.retain(|_| {
+                shared.retain(|_| {
                     let keep = !nothing[at].load(Ordering::Relaxed);
                     at += 1;
                     keep
                 });
+                self.refreshes = shared;
             }
             PREPARING[0].fetch_add(started.elapsed().as_micros() as u64, Ordering::Relaxed);
             FLUSHES[2].fetch_add((all - self.refreshes.len()) as u64, Ordering::Relaxed);
