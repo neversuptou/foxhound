@@ -34,15 +34,18 @@ lines = [f"{k}={v}" for k, v in sorted(env.items())]
 text = open(INI, encoding="utf-8").read().splitlines()
 if not os.path.exists(INI + ".bak-orig"):
     shutil.copy(INI, INI + ".bak-orig")
+def esc(v):  # as the launcher reads a value: a doubled backslash is one, backslash-n is a line break
+    return v.replace("\\", "\\\\")
+extra = "extra=" + "\\n".join(esc(l) for l in lines)
 out, done = [], False
 for l in text:
     if l.startswith("extra="):
-        out.append("extra=" + "\\n".join(lines).replace("\\", "\\\\").replace("\\\\n", "\\n"))
+        out.append(extra)
         done = True
     else:
         out.append(l)
 if not done:
-    out.append("extra=" + "\\n".join(lines))
+    out.append(extra)
 open(INI, "w", encoding="utf-8", newline="").write("\r\n".join(out) + "\r\n")
 print("\n".join(lines))
 print(f"\n{len(lines)} settings written to {INI}")
