@@ -6636,6 +6636,21 @@ pub(crate) fn find_any(address: u64, len: u64) -> Option<Arc<Shadow>> {
 }
 
 /// The copy [`find`] gives for a range inside a title buffer, if it was made.
+
+
+pub fn card_may_have_written(address: u64, len: u64) -> bool {
+    let end = address.saturating_add(len.max(1));
+    if let Some(copy) = peek(address, len) {
+        return copy.written() || copy.writes_pending_in(address as usize, end as usize);
+    }
+    if peek(address, 1).is_some() || peek(end - 1, 1).is_some() {
+        return true;
+    }
+    buffers_read().range((address, 0)..(end, 0)).any(|(_, e)| e.shadow.is_some())
+        || LOOSE.read().unwrap_or_else(|e| e.into_inner()).range((address, 0)..(end, 0)).next().is_some()
+}
+
+
 pub(crate) fn peek(address: u64, len: u64) -> Option<Arc<Shadow>> {
     let end = address.checked_add(len.max(1))?;
     buffers_read().range(..=(address, usize::MAX)).rev().take(64).find(|(_, e)| e.end >= end).and_then(|(_, e)| e.shadow.clone())

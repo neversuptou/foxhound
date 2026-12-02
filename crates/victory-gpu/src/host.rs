@@ -5,7 +5,7 @@
 //! (unless `VICTORY_LATE_WAIT=1`, see [`late`]);
 //! overlap them with per-submission fences once more than clears run.
 
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 
 use windows::Win32::Foundation::{HANDLE, HWND, LPARAM, LRESULT, RECT, WPARAM};
@@ -11341,9 +11341,6 @@ impl Meter {
             if marked > 0 {
                 tracing::info!(
                     "copies in the card's memory that go up by changed dwords only, as what shaders wrote in them is on the card alone (VICTORY_CARD_WORDS_KEPT=1): {marked} since the start; per frame {compared:.2} MB of pages the title wrote compared, {sent:.2} MB of them sent up, {resets:.1} parts written with no dword changed (a reset) sent whole"
-                );
-            }
-        }
                 );
             }
         }
