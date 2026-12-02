@@ -1,0 +1,52 @@
+"""Experiment runner: python exp.py NAME [KEY=VAL ...] [--secs 200]
+Derives EXP-NAME.cmd from PLAY-KEYS.cmd with env overrides, runs hidden, kills, parses crash-bt.log."""
+import sys, os, re, subprocess, time, statistics, shutil
+GAME = r"C:\gta6\GTA6.Xbox.v1.0.2.1-CYBERLEEK"
+RUNS = r"F:\mine\foxhound\runs"
+os.makedirs(RUNS, exist_ok=True)
+
+def kill():
+    for n in ("victory.exe", "game_scarlett_master.exe"):
+        subprocess.run(["taskkill", "/F", "/IM", n], capture_output=True)
+    subprocess.run(["powershell", "-NoProfile", "-Command",
+        "Get-Process | ? {$_.Name -like 'victory_gpu*'} | Stop-Process -Force"], capture_output=True)
+
+def parse(path):
+    pat = re.compile(r"([\d.]+) fps, ([\d.]+) ms/frame \(([\d.]+) preparing: copies ([\d.]+) ms.*?; ([\d.]+) on the GPU; ([\d.]+) copying back.*?\), (\d+) draws/frame")
+    rows = []
+    for l in open(path, encoding="utf-8", errors="replace"):
+        m = pat.search(l)
+        if m and int(m.group(7)) > 1500:
+            rows.append(tuple(float(x) for x in m.groups()))
+    return rows
+
+def main():
+    a = sys.argv[1:]
+    secs = 200
+    if "--secs" in a:
+        i = a.index("--secs"); secs = int(a[i+1]); del a[i:i+2]
+    if a and a[0] == "--parse":
+        rows = parse(a[1])
+    else:
+        name, ov = a[0], a[1:]
+        base = open(os.path.join(GAME, "PLAY-KEYS.cmd"), "rb").read().decode("utf-8", "replace").split("\r\n")
+        last = max(i for i, l in enumerate(base) if l.startswith("victory.exe"))
+        lines = base[:last] + [f"set {o}" for o in ov] + base[last:]
+        cmd = os.path.join(GAME, f"EXP-{name}.cmd")
+        open(cmd, "wb").write("\r\n".join(lines).encode("utf-8"))
+        kill(); time.sleep(2)
+        subprocess.Popen(["cmd", "/c", cmd], cwd=GAME, creationflags=0x08000000)
+        time.sleep(secs); kill(); time.sleep(3)
+        dst = os.path.join(RUNS, name + ".log")
+        shutil.copy(os.path.join(GAME, "crash-bt.log"), dst)
+        os.remove(cmd)
+        rows = parse(dst)
+    if not rows:
+        print("no gameplay rows"); return
+    f = [r[0] for r in rows]; d = [r[6] for r in rows]
+    print(f"n={len(f)} median={statistics.median(f):.1f} min={min(f):.1f} max={max(f):.1f} "
+          f"avg_draws={statistics.mean(d):.0f} prep={statistics.median(r[2] for r in rows):.1f} "
+          f"copies={statistics.median(r[3] for r in rows):.1f} gpu={statistics.median(r[4] for r in rows):.1f} "
+          f"back={statistics.median(r[5] for r in rows):.1f}")
+    print("fps series:", " ".join(f"{x:.0f}" for x in f))
+main()

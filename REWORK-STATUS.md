@@ -143,3 +143,10 @@
    - В `PLAY.cmd`: `VICTORY_SUBMIT_SPLIT=1`, `VICTORY_OFF_LINE=1`, `VICTORY_TEXTURE_NO_WAIT=1`, `VICTORY_FAULT_UNLOCKED=1`, `VICTORY_TEXTURE_STAGE_MS=8`, `VICTORY_TEXSPK_PASS_MS=4`, `VICTORY_CARD_STEPS_JOIN=16384`, `VICTORY_COMPARE_BACKOFF_AFTER=2`, `VICTORY_COMPARE_BACKOFF_EVERY=8`.
    - **Отвергнуто:** `VICTORY_GPU_OWNED=1` (краш `write 0x0` на общем хипе), `VICTORY_PLACED_ORDER/READS`, `VICTORY_ASK_FIRST`, `wide_chunks chunk=1` + вынос large refreshes (ухудшил `refreshes` 12.8 → 16–24 мс), `Leila 0022`.
 2. Следующие кандидаты (мы теперь 100% CPU-bound: `preparing 47-50 мс` + `landing 18 мс`): оптимизация `card_steps` planning (4.5–5.5 мс), `read-backs and lists` (5.5 мс), `merging what was fetched` (8–9 мс), Leila 0014 (быстрый preload пайплайнов), Leila 0011 (HDR clamp — чинит чёрное солнце, VISUAL FIX).
+
+## ЦЕЛЬ 30 FPS: СЕССИЯ 2026-12-02 (вечер) — инструмент и первый вывод
+- Новый скрипт scripts/exp.py NAME KEY=VAL... [--secs N]: строит EXP-NAME.cmd из PLAY-KEYS.cmd + переопределения, гоняет скрыто, убивает, копирует лог в runs/NAME.log, печатает медиану/min/max/prep/copies/gpu/back. `exp.py --parse <log>` — разбор готового лога. ВНИМАНИЕ: убивает все victory.exe (не играть руками во время замера).
+- База (текущий exe, LOD 0.15): медиана 18.9, min 12.4, max 22.1, avg 4015 draws; prep 25.6, copies 11.4, gpu 4.0, back 11.4.
+- Прогон A_aggr (LOD_SCALE=0.05, SMALL_CULL=16, VEH_LOD_BIAS=4, DLSS ultraperformance): медиана 20.5 (+1.6), НО min 7.7 (просадка) и юзер видит мерцание одежды + фризы. Вывод: LOD/cull-ручки исчерпаны, 30 ими не достичь.
+- Узкое место = CPU submitting thread: 30–35 мс/кадр (watch 5.7, lists' steps 14.2 [refreshes 8.8 в 46 flush по 6827 span, 5822 «known to copy nothing»], waiting flights 3.4, copies 2.3). GPU ~4–10 мс, т.е. от числа draws почти не зависит.
+- RAM: physical free падает 11 ГБ → 0.4 ГБ за 60 с геймплея (возможная причина фризов, не проверено).
