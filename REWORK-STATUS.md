@@ -45,9 +45,6 @@
 - Вывод: шейдер-патчи Leila исчерпаны. Из их набора остались непортированными 0002/0004/0007/0011/0014/0022/0026-0028 (CPU/VRAM/качество).
 
 ## ОЧЕРЕДЬ ИДЕЙ (по убыванию ценности)
-1. Замер нового билда + тюнинг `PLAY.cmd`:
-   - `299e180` (подтверждён): фикс чанкинга `wide_chunks` в 0030 + Leila 0007 (`refreshes` 22–35→12–14 мс, на ~9.6k draws fps 10.4–12.2 → **14.0–15.8**).
-   - Отвергнуто: `VICTORY_PLACED_ORDER=1` + `VICTORY_PLACED_READS=1` (удвоили `card_steps` 6.9k→12.8k fills, медиана упала до 12.8 fps с фризами до 6.6 — откачено из `PLAY.cmd`).
-   - В текущем билде: порт **Leila 0022** (`targets_kept` порог `(most/4).min(1 GiB)` — освобождает ~651 МБ VRAM на 8 ГБ, `neutral_for` для ожидающих слотов) + в `PLAY.cmd` включены `VICTORY_ASK_FIRST=1` (параллельный write watch) и `VICTORY_COMPARE_BACKOFF_AFTER=4 / EVERY=4`.
-2. Leila 0002 (descriptor-slot gating / water light), 0014 (pipeline preload), 0011 (HDR clamp — чинит чёрное солнце, VISUAL FIX).
+1. Замер текущего билда (фикс чанкинга `wide_chunks` в предфильтре 0030 + убрана повторная проверка `nothing_new_in` в `flush_all` + порт остатка Leila 0007: `sweep_every_ms` 15с + `commit_growth` в `residency.rs`). Примечание: Leila 0026–0028 (`word_runs_avx2_into`, `outside_sorted_into`, `PageMerge`/`UnderSlots`) уже были в дереве.
+2. Leila 0002 (descriptor-slot gating / water light), 0014 (pipeline preload), 0011 (HDR clamp — чинит чёрное солнце, VISUAL FIX), 0022 (8GB neutral textures).
 3. Глобально: мердж draw-вызовов в нашем слое (8.7–13.5k draws/кадр — большой проект).
