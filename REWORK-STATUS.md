@@ -2,18 +2,18 @@
 > Файл для агента-преемника. Обновлять при каждом шаге. Пиши по-русски.
 
 ## ЦЕЛЬ
-Реальные 30 fps (без FG) в тяжёлой сцене GTA6-recomp (foxhound) на RTX 5060 8GB.
+Реальные 30 fps (без FG) в тяжёлой сцене игры (foxhound) на RTX 5060 8GB.
 Сейчас: ~13 fps среднее (макс 20), в движении 12, стоя до 19. Упор GPU: рендер тайтла (~25-30 мс) + наш compare-хэш (~15-20 мс) + стриминг.
 
 ## ГДЕ ЧТО
 - Репо: F:\mine\foxhound, ветки: `custom-8gb-perf` (стабильная, коммит 4d2e610+cebc26b), `global-rework` (текущая, для экспериментов; отпочкована от cebc26b).
-- Игра: C:\gta6\GTA6.Xbox.v1.0.2.1-CYBERLEEK\, exe копируется как victory.exe (только когда victory.exe НЕ запущен!).
+- Игра: <папка игры>\, exe копируется как victory.exe (только когда victory.exe НЕ запущен!).
 - Апстрим-референсы: F:\mine\upstream-ref\ {Leila, mandy, VIctory-xmem, ReVIctory}.
 - Этот файл: F:\mine\foxhound\REWORK-STATUS.md.
 
 ## СДЕЛАНО И В БИЛДЕ (стабильно, custom-8gb-perf)
 - Guard merge_under_writes (фикс RefCell-паники), dirty-join 64B (посылки 33k→9k/кадр), piece-level compare backoff (compare 46k→19k кусков/кадр; VICTORY_COMPARE_BACKOFF=0 откат; дефолты AFTER=8/EVERY=2), мышь (victory-input поток above-normal, VICTORY_INPUT_POLL_MS), фикс лаунчера (DLSS preset "auto"), Leila 0030/0029/0010 (0010 opt-in: VICTORY_PLACED_TITLE=1; в сцене юзера не срабатывает — счётчик 0).
-- Хронология и все вердикты: см. память агента gta6recomp-fake-port.md (подробно) + git log custom-8gb-perf.
+- Хронология и все вердикты: см. git log custom-8gb-perf.
 
 ## В РАБОТЕ (global-rework)
 - Leila шейдер-патчи 0021/0023/0024 портированы и... ЗАМЕР НЕ СОСТОЯЛСЯ: первый запуск был с ГОЛЫМ конфигом (без ~60 VICTORY_ переключателей) → 5fps/200ms был МУСОРНЫЙ замер (не вина патчей!). Патчи ОТКАЧЕНЫ из дерева (git checkout ambient.rs draw.rs на cebc26b) — вернуть из git show или патчей F:\mine\upstream-ref\Leila\engine\patches\002{1,3,4}.
@@ -72,7 +72,7 @@
 - Проверены и отработаны все очереди: Leila (0007/0010/0021✗/0023-24 н/а/0026-28 уже в коде/0002 пропущен/0022✗), ReVIctory (батчи 1+2), lazy compare (✗ доказано замером), RO_SKIP-семейство (черри-пик 8 коммитов апстрима).
 - Итоговый билд: медиана 15.9 fps в геймплее vs сток 0.8.2 = 14.3 (+11%), без вылетов.
 - НЕ решено (архитектурный потолок): compare-налог привязан к per-frame CPU-записям тайтла; 8.7k draws рендера тайтла. Пути дальше: мердж draw-вызовов (недели), апстрим-релизы, FG для «ощущаемых 30».
-- При возобновлении: сначала перечитать этот файл целиком + gta6recomp-fake-port.md.
+- При возобновлении: сначала перечитать этот файл целиком.
 
 ## ПАПКА ИГРЫ УБРАНА ОТ МУСОРА (2026-12-02)
 - Остались ТОЛЬКО: victory.exe (рабочий), PLAY.cmd, PLAY-FG.cmd (FG-вариант), PLAY-KEYS.cmd (автозамер), backup-15.8-stable (откат). Удалены: старые бэкапы (17.3/20fps), экспериментальные exe (lazy/test/diag), 8 тестовых PLAY-*.cmd, стоковая папка foxhound-082.
@@ -143,3 +143,57 @@
    - В `PLAY.cmd`: `VICTORY_SUBMIT_SPLIT=1`, `VICTORY_OFF_LINE=1`, `VICTORY_TEXTURE_NO_WAIT=1`, `VICTORY_FAULT_UNLOCKED=1`, `VICTORY_TEXTURE_STAGE_MS=8`, `VICTORY_TEXSPK_PASS_MS=4`, `VICTORY_CARD_STEPS_JOIN=16384`, `VICTORY_COMPARE_BACKOFF_AFTER=2`, `VICTORY_COMPARE_BACKOFF_EVERY=8`.
    - **Отвергнуто:** `VICTORY_GPU_OWNED=1` (краш `write 0x0` на общем хипе), `VICTORY_PLACED_ORDER/READS`, `VICTORY_ASK_FIRST`, `wide_chunks chunk=1` + вынос large refreshes (ухудшил `refreshes` 12.8 → 16–24 мс), `Leila 0022`.
 2. Следующие кандидаты (мы теперь 100% CPU-bound: `preparing 47-50 мс` + `landing 18 мс`): оптимизация `card_steps` planning (4.5–5.5 мс), `read-backs and lists` (5.5 мс), `merging what was fetched` (8–9 мс), Leila 0014 (быстрый preload пайплайнов), Leila 0011 (HDR clamp — чинит чёрное солнце, VISUAL FIX).
+
+## ЦЕЛЬ 30 FPS: СЕССИЯ 2026-12-02 (вечер) — инструмент и первый вывод
+- Новый скрипт scripts/exp.py NAME KEY=VAL... [--secs N]: строит EXP-NAME.cmd из PLAY-KEYS.cmd + переопределения, гоняет скрыто, убивает, копирует лог в runs/NAME.log, печатает медиану/min/max/prep/copies/gpu/back. `exp.py --parse <log>` — разбор готового лога. ВНИМАНИЕ: убивает все victory.exe (не играть руками во время замера).
+- База (текущий exe, LOD 0.15): медиана 18.9, min 12.4, max 22.1, avg 4015 draws; prep 25.6, copies 11.4, gpu 4.0, back 11.4.
+- Прогон A_aggr (LOD_SCALE=0.05, SMALL_CULL=16, VEH_LOD_BIAS=4, DLSS ultraperformance): медиана 20.5 (+1.6), НО min 7.7 (просадка) и юзер видит мерцание одежды + фризы. Вывод: LOD/cull-ручки исчерпаны, 30 ими не достичь.
+- Узкое место = CPU submitting thread: 30–35 мс/кадр (watch 5.7, lists' steps 14.2 [refreshes 8.8 в 46 flush по 6827 span, 5822 «known to copy nothing»], waiting flights 3.4, copies 2.3). GPU ~4–10 мс, т.е. от числа draws почти не зависит.
+- RAM: physical free падает 11 ГБ → 0.4 ГБ за 60 с геймплея (возможная причина фризов, не проверено).
+
+## GPU-ПРОФИЛЬ ПО КОМАНДАМ (2026-12-02 вечер, diag-сборка: scripts/build.bat diag, victory-diag.exe, VICTORY_GPU_TIMING=1 VICTORY_D3D12_DRED=1)
+- ПОПРАВКА к записи выше: GPU НЕ «4–10 мс». Карта занята ~79–81% кадра (~35–38 мс); цифра «on the GPU» = только ожидания.
+- Время карты по командам (серийный timing-режим, завышено): итого 35.1 мс/кадр, 1204 вида команд: indirect 19.7 мс (3951 команд/кадр, ExecuteIndirect mesh), dispatch 9.4 (1370), mesh 3.8 (626), alias copy 1.1, draw 0.9.
+- Один самый тяжёлый пайплайн = 2.0 мс, потом 1.26, 1.25, 1.22... длинный хвост. Нет одного пасса, который можно выкинуть через VICTORY_LEAVE_OUT ради +10 fps.
+- Вывод: 30 fps без FG недостижимы текущими средствами: GPU ≥ 33 мс только на работу тайтла + CPU-поток отправки 30–35 мс. Единственные пути: объединение indirect-вызовов (draw-merging, недели) или FG.
+- exp.py: исправлено (kill victory-diag.exe; ждёт, если игра запущена юзером, вместо убийства). Юзер сам запускал PLAY.cmd параллельно — замеры diag_warm/diag2/diag3 загрязнены, diag4 чистый.
+
+## DRAW-MERGING: ПРОВЕРЕНО ЛОГОМ — ПОТЕНЦИАЛ ≈ 0 (2026-12-02 вечер)
+- indirect::merge статистика (3950 ExecuteIndirect/кадр): 0 могут слиться с предыдущим; 2570 идут после смены binding тайтлом, ~1000 другой pipeline/kind, 300 после записывающего вызова. VICTORY_INDIRECT_MERGE=1 нечего склеивать. Слияние потребовало бы bindless-переписывания пассов тайтла — вне возможностей слоя совместимости.
+- Итог: 30 fps min без FG на RTX 5060 недостижимо; потолок ≈ 20–22. Не начинать draw-merging повторно.
+
+## ВЕТКА upstream-batch1 (2026-12-02): cherry-pick 618da3c, 16f8d72, a53a646, d24e009, 00f40f9, 9c20cc1, 175568a, 2b18a0b + ручной порт a46a66e (PRESENT_ASIDE) + фиксы c725ef3/5be6567
+- Не взяты (конфликт/неприменимо): 1902202 (refresh flush: наш host.rs уже с Leila 0030), e922ac0 CARD_STEPS_ASIDE (у нас уже VICTORY_OFF_LINE), 250e1b7/bcd8272 (texture aside; наши текстуры 0.3–2 мс), 9d16e4d.
+- Замер victory-new.exe: PRESENT_ASIDE=1 → медиана 19.4 / min 9.8 (4131 draws); без → 17.3 / min 13.6 (4646 draws). Маршруты разной плотности — вывод: в пределах шума, ≤ +1 fps.
+- Наблюдение: фазы кадра идут последовательно (prep 25 + GPU 5–10 + copying back 12 ≈ 50 мс). Кандидат: перекрыть prep следующего кадра с copy-back предыдущего (риск когерентности).
+
+## КЛЮЧЕВОЙ ЗАМЕР (2026-12-02): MESH_TEST=skip (весь мир не рисуется) → 26–27 fps, 37 ms/frame: prep 24 + copying back 12 остаются. 
+- Т.е. ПОЛ кадра = CPU-сторона слоя ≈ 36 мс, независимо от GPU (GPU при skip ~3–5 мс). Реальный кадр 53 мс = 36 CPU + ~16 GPU, фазы не перекрываются.
+- Для 30 fps надо: (а) срезать CPU-налог (prep 24 [copies 11] + copying back 12, при 5 МБ!) до ≤ ~25 мс И/ИЛИ (б) перекрыть с GPU.
+- A/B на текущей сборке: INDIRECT_BATCH=0 → 12.8 fps (gpu 30 мс), INDIRECT_WINDOW=0 → 17.6, UAV_FOLD=0 → 18.6, MESH_TEST=scissor → 19.2 (растеризация не стоит ничего). Эти ручки на оптимуме.
+- Следующая цель: copying back (12 мс на 5 МБ = 0.4 ГБ/с — медленно, merge/fetch на CPU) → AVX2/параллелизм.
+
+## upstream-batch1 + 1902202 (refresh lock-free, host.rs конфликт решён взятием нашей стороны): r1 = медиана 21.1 / min 14.6 при 3626 draws (лёгкий маршрут; прямое сравнение с 19.4@4131 некорректно). Прирост в пределах +0.5…1.5.
+- Баланс потоков: async-submit-поток работает 46.8 мс/кадр из ~50 (насыщен), карта занята ~85% (≈40 мс; при MESH_TEST=skip GPU ≈3 мс). Оба ресурса (CPU-поток подготовки и GPU) насыщены одновременно → для 30 fps нужно срезать ОБА на ~35%.
+- Ключевые CPU-статьи потока: refreshes 8.6, ask write-watch 5.4 (≈1.4 мкс/страницу × ~7000 записанных страниц/кадр), waiting flights 3–4, copies 2.4, put-under-flights 2.
+- GPU ≈40 мс против ≈25–30 мс у тайтла на Xbox: возможный накладной слоя ~10–15 мс (барьеры: 809 title-групп + ~175 наших clamp-проходов/кадр, UAV-fold, alias copy 1.1 мс).
+
+## BARRIER_TEST (diag-exe, 2026-12-02): base 20.0 (3535 draws) / both 20.9 (3922) / groups 20.0 (4224). Снятие ВСЕХ ожиданий (title-групп и наших clamp) ≈ +0…1 fps → барьеры не лимит.
+- nvidia-smi в геймплее: SM 2737/3090 МГц, P0, util 78–85%, мощность 60 из 145 Вт → GPU недогружен по ALU (latency/мелкие команды), частоты не занижены.
+- Итог сессии: исчерпаны — LOD-ручки, draw-merging, барьеры, INDIRECT_*-ручки, raster, upstream-batch1 (+≤1.5 fps). Остаётся CPU-цепочка (prep 24–29 + landing 12) без перекрытия с title-потоком; нужна новая архитектура когерентности (не cherry-pick).
+
+## ПРОФИЛЬ ПО ФУНКЦИЯМ (diag + VICTORY_PROFILE + scripts/symprof.py, 70 с геймплея) и приоритеты
+- CPU насыщен: топ-16 потоков ≈ 6 ядер из 6 физических (12400F). list-потоки ×4 по 40–46 с (60% занятости, 27% ожидание), submit 39 с (≈50% ждёт: shadow::wide 18%, relay_wait 4%), поток тайтла 43 с.
+- List-потоки: State::bind 59% (prepare_for 45%, make_listed_into 22%, readable 13%, make_twinned 13%), btree-поиски в горячем пути.
+- A/B (одна сборка, ±1.2 fps шум между base/base2 = 22.9/20.6): --high (класс процесса) 23.4 / min 15.3; PRIORITY_TIERS=2,2,0+high 23.5 / min 15.0; TIERS=1,1,0 21.6; THIN_THREADS=3 22.2. Разница в пределах шума, возможно +1 к минимуму от high-класса. LATE_FENCE: 22.0 vs 21.8 (шум).
+- Инструменты: scripts/symprof.py (символизация профиля), exp.py --high, ab.py (серии A/B, ';' разделитель).
+
+## ДЕПЛОЙ (2026-12-02): в папку игры поставлена сборка upstream-batch2 (md5 a82937f6…; 8 апстрим-коммитов + ручной PRESENT_ASIDE + 1902202 + LATE_FENCE код [выкл]) с VICTORY_PRESENT_ASIDE=1 в PLAY.cmd и PLAY-KEYS.cmd (PLAY-FG.cmd не менялся). Замер этой конфигурации: медиана 21.8, min 16.3, max 29.7 (3235 draws).
+- Откат: victory-base.exe (исходный, md5 de9b0694…) → копировать как victory.exe; PLAY*.cmd.bak-orig; плюс backup-15.8-stable\.
+- Первый запуск нового exe = холодный шейдер-кэш.
+
+## TIMELINE кадра + приоритеты (2026-12-02 вечер)
+- VICTORY_TIMELINE (diag): критическая цепочка present: ~27 из 34.6 мс кадра = два потока САМОГО ТАЙТЛА (14.8 + 12.5 мс «outside our spans»), наш слой на цепочке ≈7 мс. В тяжёлых кадрах те же потоки 20+12 мс. Т.е. кадр упирается в код игры + борьбу за ядра, а не в функции слоя.
+- Старт геймплея: разовый всплеск 5–10 с (prep 40–52 мс, copies 20, текстуры 37 МБ, heap-проход 9 мс) — загрузка мира, не пайплайны. warm --used (3851 пайплайн, 296 с, медиана 124 мс/пайплайн, p99 5 с) её не убрал. Полный warm: 12000/88793 сделано (26/с, ~1 ч всего), продолжается с места остановки. Отпечаток кэша меняется с каждой новой сборкой → после финального деплоя warm заново.
+- A/B (deployed exe): base 20.3/14.8, base2 20.0/14.5; TIERS=1,1,-1 19.6/14.5; 1,1,-2 18.6/1.8; 0,0,-2 21.6/15.5 (+1.4, в пределах шума). Приоритеты не дают устойчивого прироста.
+- Вывод: до 27 fps не достичь ни настройками, ни приоритетами; нужны правки горячих функций трансляции list-потоков (bind/prepare_for/make_listed_into, ~134 мс CPU/кадр) — высокий риск артефактов.
