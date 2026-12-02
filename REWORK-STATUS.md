@@ -114,6 +114,11 @@
 - В `shadow.rs`: в `Shadow::take()` для `whole && !upcheck` добавлен прямой путь через `self.copy(from, to)` без двойного копирования через scratch-буфер `TITLE`.
 - Замер `PLAY-KEYS.cmd` (160с, avg **7,089–7,257 draws**, до **8,301 draws**): `VIEWS` lock wait упал **201 мс → 3–6 мс (-98%!)**, `while the title had not submitted` **0.7–1.5 мс**, **16.7–17.3 fps** на 7.3–7.5k draws, **18.3–18.8 fps** на 5.2–6.3k draws, **13.5–15.0 fps** на 8.0–8.3k draws. `VICTORY_COMPARE_BACKOFF` оставлен на `8 / 4` (чтобы не усиливать глитчи рук).
 
+## ПОРТ `detail.rs` ИЗ `VIctory-xmem df5e808` (LOD & CULLING НА УРОВНЕ ДВИЖКА)
+- Портированы `VICTORY_LOD_SCALE`, `VICTORY_SMALL_CULL`, `VICTORY_VEHICLE_LOD_BIAS` (`crates/victory-loader/src/detail.rs`, 3/3 тестов; при старте движка все 3 сайта патчатся байт-в-байт и удерживаются фоновым контролем).
+- В `PLAY.cmd`, `PLAY-FG.cmd`, `PLAY-KEYS.cmd` выставлен сбалансированный пресет: `VICTORY_LOD_SCALE=0.45` (478 м), `VICTORY_SMALL_CULL=2.5`, `VICTORY_VEHICLE_LOD_BIAS=0.5`.
+- Замер `PLAY-KEYS.cmd` (160с): avg draws упали с **7,089–7,395 → 5,926** (пик 8.3k → 7.0k, **-1,200 draws/кадр**), `prep` **32–37 → 25.3–29.0 мс**, `copies` **14–16 → 10.7–12.7 мс** (48–56 МБ вместо 64–70 МБ), медиана **15.9 fps**, макс **19.5 fps** (18.8–19.5 fps на 4.7–5.7k draws), мин **13.4 fps** (ноль просадок). Для ещё большего FPS можно снижать `VICTORY_LOD_SCALE` до `0.25–0.35`.
+
 ## ОЧЕРЕДЬ ИДЕЙ (по убыванию ценности)
 1. **Текущий билд (поверх `v-20fps-smooth` / `backup-20fps-smooth\`):**
    - База `v-20fps-smooth`: фикс чанкинга `wide_chunks` (0030) + Leila 0007 + батчинг `card.dirty` в `Shadow::take()` + отложенная уборка `card_done`/`own.landed`/`release_tables` после `Late::Signal` + убран лишний `title_memory_reading()` и аллокация буфера из `texback::land()`.
