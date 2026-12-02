@@ -181,3 +181,9 @@
 ## BARRIER_TEST (diag-exe, 2026-12-02): base 20.0 (3535 draws) / both 20.9 (3922) / groups 20.0 (4224). Снятие ВСЕХ ожиданий (title-групп и наших clamp) ≈ +0…1 fps → барьеры не лимит.
 - nvidia-smi в геймплее: SM 2737/3090 МГц, P0, util 78–85%, мощность 60 из 145 Вт → GPU недогружен по ALU (latency/мелкие команды), частоты не занижены.
 - Итог сессии: исчерпаны — LOD-ручки, draw-merging, барьеры, INDIRECT_*-ручки, raster, upstream-batch1 (+≤1.5 fps). Остаётся CPU-цепочка (prep 24–29 + landing 12) без перекрытия с title-потоком; нужна новая архитектура когерентности (не cherry-pick).
+
+## ПРОФИЛЬ ПО ФУНКЦИЯМ (diag + VICTORY_PROFILE + scripts/symprof.py, 70 с геймплея) и приоритеты
+- CPU насыщен: топ-16 потоков ≈ 6 ядер из 6 физических (12400F). list-потоки ×4 по 40–46 с (60% занятости, 27% ожидание), submit 39 с (≈50% ждёт: shadow::wide 18%, relay_wait 4%), поток тайтла 43 с.
+- List-потоки: State::bind 59% (prepare_for 45%, make_listed_into 22%, readable 13%, make_twinned 13%), btree-поиски в горячем пути.
+- A/B (одна сборка, ±1.2 fps шум между base/base2 = 22.9/20.6): --high (класс процесса) 23.4 / min 15.3; PRIORITY_TIERS=2,2,0+high 23.5 / min 15.0; TIERS=1,1,0 21.6; THIN_THREADS=3 22.2. Разница в пределах шума, возможно +1 к минимуму от high-класса. LATE_FENCE: 22.0 vs 21.8 (шум).
+- Инструменты: scripts/symprof.py (символизация профиля), exp.py --high, ab.py (серии A/B, ';' разделитель).

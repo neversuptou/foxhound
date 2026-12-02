@@ -24,6 +24,8 @@ def main():
     a = sys.argv[1:]
     secs = 200
     exe = "victory.exe"
+    high = "--high" in a
+    if high: a.remove("--high")
     if "--exe" in a:
         i = a.index("--exe"); exe = a[i+1]; del a[i:i+2]
     if "--secs" in a:
@@ -34,7 +36,7 @@ def main():
         name, ov = a[0], a[1:]
         base = open(os.path.join(GAME, "PLAY-KEYS.cmd"), "rb").read().decode("utf-8", "replace").split("\r\n")
         last = max(i for i, l in enumerate(base) if l.startswith("victory.exe"))
-        base[last] = base[last].replace("victory.exe", exe, 1)
+        base[last] = base[last].replace("victory.exe", ("start \"\" /b /wait /high " if high else "") + exe, 1)
         lines = base[:last] + [f"set {o}" for o in ov] + base[last:]
         cmd = os.path.join(GAME, f"EXP-{name}.cmd")
         open(cmd, "wb").write("\r\n".join(lines).encode("utf-8"))
