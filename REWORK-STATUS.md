@@ -119,6 +119,11 @@
 - В `PLAY.cmd`, `PLAY-FG.cmd`, `PLAY-KEYS.cmd` выставлены: `VICTORY_LOD_SCALE=0.15`, `VICTORY_SMALL_CULL=6.0`, `VICTORY_VEHICLE_LOD_BIAS=1.5`, `VICTORY_DLSS_MODE=performance` (вместо `ultraperformance`, убирает мерцание тонких деталей), `VICTORY_COMPARE_BACKOFF=0` (убирает глитчи рук/одежды), `VICTORY_FRAMEGEN_FRAMES=2`.
 - Замер `PLAY-KEYS.cmd` (160с): avg draws упали с **7,395 → 4,765**, `prep` **22.9–29.4 мс**, `copies` **9.2–13.5 мс**, **медиана 19.4 fps**, **17 из 19 интервалов — ровные 18.4–20.5 fps**, минимум в движении **15.5 fps** (13.2 только на самом первом кадре спавна), без мерцаний!
 
+## ОСЦИЛЛЯЦИЯ 15↔8 fps — диагностирована (2026-12-02 вечер)
+- Проявлялась ТОЛЬКО в конфиге milestone fbf107b: DLSS performance + COMPARE_BACKOFF=0 (сравнение на полную каждый сабмишен → чередование нагрузки GPU, окна 14.6/7.8 fps при одинаковых 4-4.7k draws).
+- В текущем конфиге (COMPARE_BACKOFF=1, 8/4) осцилляции НЕТ: 35/36 gameplay-окон ≥13 fps, ни одного <9, GPU наша часть 5.6 мс.
+- Если юзер снова увидит чередование — первым делом проверить COMPARE_BACKOFF/DLSS mode в его конфиге.
+
 ## ОЧЕРЕДЬ ИДЕЙ (по убыванию ценности)
 1. **Текущий билд (поверх `v-20fps-smooth` / `backup-20fps-smooth\`):**
    - База `v-20fps-smooth`: фикс чанкинга `wide_chunks` (0030) + Leila 0007 + батчинг `card.dirty` в `Shadow::take()` + отложенная уборка `card_done`/`own.landed`/`release_tables` после `Late::Signal` + убран лишний `title_memory_reading()` и аллокация буфера из `texback::land()`.
