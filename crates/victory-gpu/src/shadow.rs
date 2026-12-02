@@ -148,12 +148,29 @@ struct Card {
     /// plans, and the count goes back to zero when a compare finds a
     /// difference.
     settle: std::sync::atomic::AtomicU32,
+    /// The same, one counter per 64 KiB piece (`crate::host::compare_backoff`'s
+    /// piece level): an active copy changes a few of its pieces every
+    /// submission (a ring's cursor) while the rest hold for minutes — the
+    /// copy-level counter never settles for such a copy, the piece-level
+    /// counters settle for all but its moving pieces. Made on first use, the
+    /// copy's `size` pieces.
+    piece_settle: std::sync::OnceLock<Vec<std::sync::atomic::AtomicU32>>,
 }
 
 impl Card {
     /// The compare's settle counter of the copy ([`Self::settle`]).
     pub(crate) fn settle(&self) -> &std::sync::atomic::AtomicU32 {
         &self.settle
+    }
+
+    /// The compare's settle counter of the copy's `piece`
+    /// ([`Self::piece_settle`]); `None` for a copy of no pieces.
+    pub(crate) fn piece_settle(&self, piece: usize) -> Option<&std::sync::atomic::AtomicU32> {
+        let pieces = self.piece_settle.get_or_init(|| {
+            let n = (self.size / 65536).max(1) as usize;
+            (0..n).map(|_| std::sync::atomic::AtomicU32::new(0)).collect()
+        });
+        pieces.get(piece % pieces.len())
     }
 }
 
@@ -5344,6 +5361,13 @@ impl Shadow {
         self.card.as_ref().map(|c| c.settle())
     }
 
+    /// The compare's settle counter of this card copy's `piece`
+    /// ([`Card::piece_settle`]; `None` for a copy not in the card's memory).
+    #[inline]
+    pub(crate) fn card_piece_settle(&self, piece: usize) -> Option<&std::sync::atomic::AtomicU32> {
+        self.card.as_ref()?.piece_settle(piece)
+    }
+
     /// Lock-free cached GPU virtual address of this card copy's `before`
     /// hash buffer, if created.
     #[inline]
@@ -5594,6 +5618,7 @@ impl Shadow {
                 touched: Default::default(),
                 me: std::sync::OnceLock::new(),
 settle: std::sync::atomic::AtomicU32::new(0),
+                piece_settle: std::sync::OnceLock::new(),
                 size: len.next_multiple_of(PIECE as u64),
             });
         }
@@ -5759,6 +5784,7 @@ mod land_tests {
                 touched: Default::default(),
                 me: std::sync::OnceLock::new(),
 settle: std::sync::atomic::AtomicU32::new(0),
+                piece_settle: std::sync::OnceLock::new(),
             size: len as u64,
         });
         Some(shadow)
@@ -6208,6 +6234,7 @@ fn lookup(address: u64, len: u64, any: bool) -> Option<Arc<Shadow>> {
                 touched: Default::default(),
                 me: std::sync::OnceLock::new(),
 settle: std::sync::atomic::AtomicU32::new(0),
+                piece_settle: std::sync::OnceLock::new(),
                     size,
                 };
                 (on_card, Some(card))
@@ -6439,6 +6466,7 @@ pub(crate) fn by_address(start: u64, len: u64) -> Option<Arc<Shadow>> {
         touched: Default::default(),
         me: std::sync::OnceLock::new(),
 settle: std::sync::atomic::AtomicU32::new(0),
+                piece_settle: std::sync::OnceLock::new(),
         size: len,
     });
     let shadow = Arc::new(shadow);
@@ -6531,6 +6559,7 @@ fn loose(address: u64, end: u64, unsized_ask: bool, any: bool) -> Option<Arc<Sha
                 touched: Default::default(),
                 me: std::sync::OnceLock::new(),
 settle: std::sync::atomic::AtomicU32::new(0),
+                piece_settle: std::sync::OnceLock::new(),
                 size: len,
             };
             (on_card, Some(card))

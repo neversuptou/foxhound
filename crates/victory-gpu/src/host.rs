@@ -2770,26 +2770,43 @@ static COMPARE_EPOCH: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU6
 /// wins this mirrors on the carded-copy path.
 fn compare_backoff() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    // Opt-in: in an active scene the copies change every frame (the
-    // counters never settle) so the backoff wins nothing, while the
-    // occasionally-changing copies it does skip flicker up to `every - 1`
-    // submissions late. It paid in quiet scenes (404 -> 24 passes
-    // standing still), hence the switch rather than a removal.
-    *ON.get_or_init(|| std::env::var_os("VICTORY_COMPARE_BACKOFF").is_some_and(|v| v == "1"))
+    // The piece level (its counters in `Card::piece_settle`): an active
+    // copy changes a few of its pieces every submission — those never
+    // settle and are compared as before — while the rest of its pieces
+    // hold for minutes and take one compare in [`compare_skip_every`],
+    // a change in one showing at most `every - 1` submissions (under
+    // 100 ms) late. (The copy level this once was was opt-in: it delayed
+    // whole copies, and an active copy never settled.)
+    *ON.get_or_init(|| std::env::var_os("VICTORY_COMPARE_BACKOFF").is_none_or(|v| v != "0"))
 }
 
-/// Compares in a row that found a copy as it was before its compare backs
-/// off (`VICTORY_COMPARE_BACKOFF_AFTER`, 4).
+/// Compares in a row that found a piece as it was before its compare backs
+/// off (`VICTORY_COMPARE_BACKOFF_AFTER`, 8; ~2 submissions of delay).
 fn compare_skip_after() -> u32 {
     static N: OnceLock<u32> = OnceLock::new();
-    *N.get_or_init(|| std::env::var("VICTORY_COMPARE_BACKOFF_AFTER").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(4u32).max(1))
+    *N.get_or_init(|| std::env::var("VICTORY_COMPARE_BACKOFF_AFTER").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(8u32).max(1))
 }
 
-/// One submission in this many still compares a backed-off copy
-/// (`VICTORY_COMPARE_BACKOFF_EVERY`, 16).
+/// One submission in this many still compares a backed-off piece
+/// (`VICTORY_COMPARE_BACKOFF_EVERY`, 4): a changed piece shows at most
+/// `every - 1` submissions (under 100 ms at 60 fps) late.
 fn compare_skip_every() -> u64 {
     static N: OnceLock<u64> = OnceLock::new();
-    *N.get_or_init(|| std::env::var("VICTORY_COMPARE_BACKOFF_EVERY").ok().and_then(|v| v.trim().parse().ok()).filter(|&n: &u64| n > 1).unwrap_or(16))
+    *N.get_or_init(|| std::env::var("VICTORY_COMPARE_BACKOFF_EVERY").ok().and_then(|v| v.trim().parse().ok()).filter(|&n: &u64| n > 1).unwrap_or(4))
+}
+
+/// Whether this submission leaves the piece's compare out
+/// ([`compare_backoff`]): its settle counter reached [`compare_skip_after`]
+/// and the submission is not one of the [`compare_skip_every`] that compare
+/// everything. The piece-level companion of the copy-level skip: an active
+/// copy changes a few of its pieces every submission, and those never
+/// settle, while the rest of its pieces do.
+fn piece_compare_skip(shadow: &crate::shadow::Shadow, piece: u32, epoch: u64) -> bool {
+    compare_backoff()
+        && shadow
+            .card_piece_settle(piece as usize)
+            .is_some_and(|s| s.load(Ordering::Relaxed) >= compare_skip_after())
+        && !epoch.is_multiple_of(compare_skip_every())
 }
 
 /// Whether what shaders wrote to copies in the card's memory is merged
@@ -5602,17 +5619,9 @@ impl Host {
                     continue;
                 };
                 let compared = twin && u64::from(at + span.pieces) * 4 <= work.differs.2;
-                // A quiet copy's compare is left out of this submission
-                // ([`compare_backoff`]): not pushed at all, so no compare
-                // runs for it and none of its pieces are fetched; the next
-                // compare of it to run takes everything changed since.
-                if compared
-                    && compare_backoff()
-                    && shadow.card_settle().is_some_and(|s| s.load(Ordering::Relaxed) >= compare_skip_after())
-                    && !epoch.is_multiple_of(compare_skip_every())
-                {
-                    continue;
-                }
+                // (The copy-level skip lived here: it delayed whole copies,
+                // and an active copy never settles. Its [`piece_compare_skip`]
+                // filters the batched jobs instead, per piece.)
                 plan.ranges.push(CardRange {
                     shadow: shadow.clone(),
                     declared: (from, to),
@@ -5728,17 +5737,41 @@ impl Host {
                                 }
                                 let first_job = work.jobs_taken;
                                 let mut out = (work.jobs.1 as *mut [u32; 2]).add(first_job as usize);
+                                // Pieces whose settle counter backs them off
+                                // ([`piece_compare_skip`]) are left out of the
+                                // jobs, and their results dword is zeroed here:
+                                // the landing reads it as unchanged (their
+                                // stored hashes stay as they were, so their
+                                // next compare to run takes every change since).
+                                let mut dispatched = 0u32;
                                 for idx in indices {
                                     let r = &plan.ranges[idx];
                                     for p in 0..r.span.pieces {
-                                        out.write([r.span.first + p, (r.at + p) * 4]);
+                                        let piece = r.span.first + p;
+                                        if !r.picked
+                                            && piece_compare_skip(&r.shadow, piece, epoch)
+                                        {
+                                            // SAFETY: the results' mapping, held
+                                            // under the work's lock; the slot is
+                                            // this piece's.
+                                            unsafe {
+                                                (work.differs.1 as *mut u32)
+                                                    .add((r.at + p) as usize)
+                                                    .write(0)
+                                            };
+                                            continue;
+                                        }
+                                        out.write([piece, (r.at + p) * 4]);
                                         out = out.add(1);
+                                        dispatched += 1;
                                     }
                                 }
-                                work.jobs_taken = first_job + total_pieces;
-                                let dispatches =
-                                    card_batch_pass(list, key.skew, key.size, first_job, total_pieces, key.mode);
-                                CARD_PASSES[2].fetch_add(dispatches, Ordering::Relaxed);
+                                work.jobs_taken = first_job + dispatched;
+                                if dispatched > 0 {
+                                    let dispatches =
+                                        card_batch_pass(list, key.skew, key.size, first_job, dispatched, key.mode);
+                                    CARD_PASSES[2].fetch_add(dispatches, Ordering::Relaxed);
+                                }
                             } else {
                                 if bound_batch != Some(false) {
                                     list.SetComputeRootSignature(&work.root);
@@ -6329,28 +6362,27 @@ impl Host {
         let mut total = 0u64;
         plan.picked_found(differs);
         for (i, r) in plan.ranges.iter().enumerate().filter(|(_, r)| !r.picked) {
-            let mut differing = false;
             for p in 0..r.span.pieces {
-                if r.compared && !torn::flagged(differs[(r.at + p) as usize]) {
+                let flagged = r.compared && torn::flagged(differs[(r.at + p) as usize]);
+                // The compare's verdict goes to the piece's settle counter
+                // ([`compare_backoff`]): a difference starts it over, another
+                // look that found nothing adds one.
+                if r.compared
+                    && let Some(settle) = r.shadow.card_piece_settle((r.span.first + p) as usize)
+                {
+                    if flagged {
+                        settle.store(0, Ordering::Relaxed);
+                    } else {
+                        settle.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |s: u32| Some(s.saturating_add(1))).ok();
+                    }
+                }
+                if r.compared && !flagged {
                     continue;
                 }
-                differing = true;
                 let (lo, hi) = r.shadow.card_piece(&r.span, p);
                 if lo < hi && seen.insert((std::sync::Arc::as_ptr(&r.shadow) as usize, lo, hi)) {
                     pieces.push((i, lo, hi, total));
                     total += (hi - lo) as u64;
-                }
-            }
-            // The compare's verdict goes to the copy's settle counter
-            // ([`compare_backoff`]): a difference starts it over, another
-            // look that found nothing adds one.
-            if r.compared
-                && let Some(settle) = r.shadow.card_settle()
-            {
-                if differing {
-                    settle.store(0, Ordering::Relaxed);
-                } else {
-                    settle.fetch_add(1, Ordering::Relaxed);
                 }
             }
             crate::shadow::CARD_STATS[2].fetch_add(u64::from(r.span.pieces), Ordering::Relaxed);
