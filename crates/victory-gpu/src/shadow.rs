@@ -155,6 +155,12 @@ struct Card {
     /// counters settle for all but its moving pieces. Made on first use, the
     /// copy's `size` pieces.
     piece_settle: std::sync::OnceLock<Vec<std::sync::atomic::AtomicU32>>,
+    /// Pieces the title's CPU wrote since their last compare
+    /// (`crate::host::lazy_compare`): their CPU side must be brought up to
+    /// date with the shaders' writes before the next send-up, or the send
+    /// would put stale neighbours over what the shaders wrote. With the lazy
+    /// compare on, these are the only pieces compared.
+    lazy_pending: Mutex<std::collections::BTreeSet<usize>>,
 }
 
 impl Card {
@@ -171,6 +177,14 @@ impl Card {
             (0..n).map(|_| std::sync::atomic::AtomicU32::new(0)).collect()
         });
         pieces.get(piece % pieces.len())
+    }
+
+    /// Whether the lazy compare asks for the copy's `piece`: the title's CPU
+    /// wrote it since its last compare ([`Self::lazy_pending`]). Takes it out
+    /// of the set (the compare that follows makes the CPU side whole; a
+    /// title write meanwhile puts it back).
+    pub(crate) fn lazy_takes(&self, piece: usize) -> bool {
+        self.lazy_pending.lock().unwrap_or_else(|e| e.into_inner()).remove(&piece)
     }
 }
 
@@ -5780,9 +5794,20 @@ impl Shadow {
         let Some(card) = &self.card else {
             return;
         };
-        let mut runs = runs.filter(|r| r.0 < r.1).peekable();
-        if runs.peek().is_none() {
+        let runs: Vec<_> = runs.filter(|r| r.0 < r.1).collect();
+        if runs.is_empty() {
             return;
+        }
+        {
+            // The lazy compare's pending set: the pieces the title's CPU
+            // wrote ([`crate::host::lazy_compare`]). A piece is 64 KiB
+            // ([`PIECE`]); the runs' offsets are the copy's own.
+            let mut pending = card.lazy_pending.lock().unwrap_or_else(|e| e.into_inner());
+            for (from, to) in &runs {
+                for piece in from / PIECE..to.div_ceil(PIECE) {
+                    pending.insert(piece);
+                }
+            }
         }
         let mut dirty = card.dirty.lock().unwrap_or_else(|e| e.into_inner());
         push_dirty_runs(&mut dirty, runs);
@@ -5873,6 +5898,13 @@ impl Shadow {
     #[inline]
     pub(crate) fn card_piece_settle(&self, piece: usize) -> Option<&std::sync::atomic::AtomicU32> {
         self.card.as_ref()?.piece_settle(piece)
+    }
+
+    /// Whether the lazy compare asks for this card copy's `piece`
+    /// ([`Card::lazy_takes`]; `false` for a copy not in the card's memory).
+    #[inline]
+    pub(crate) fn card_lazy_takes(&self, piece: usize) -> bool {
+        self.card.as_ref().is_some_and(|c| c.lazy_takes(piece))
     }
 
     /// Lock-free cached GPU virtual address of this card copy's `before`
@@ -6126,6 +6158,7 @@ impl Shadow {
                 me: std::sync::OnceLock::new(),
 settle: std::sync::atomic::AtomicU32::new(0),
                 piece_settle: std::sync::OnceLock::new(),
+                    lazy_pending: Mutex::new(Default::default()),
                 size: len.next_multiple_of(PIECE as u64),
             });
         }
@@ -6292,6 +6325,7 @@ mod land_tests {
                 me: std::sync::OnceLock::new(),
 settle: std::sync::atomic::AtomicU32::new(0),
                 piece_settle: std::sync::OnceLock::new(),
+                    lazy_pending: Mutex::new(Default::default()),
             size: len as u64,
         });
         Some(shadow)
@@ -6734,6 +6768,7 @@ fn lookup(address: u64, len: u64, any: bool) -> Option<Arc<Shadow>> {
                     me: std::sync::OnceLock::new(),
                     settle: std::sync::atomic::AtomicU32::new(0),
                     piece_settle: std::sync::OnceLock::new(),
+                    lazy_pending: Mutex::new(Default::default()),
                     size,
                 };
                 (on_card, Some(card))
@@ -6980,6 +7015,7 @@ pub(crate) fn by_address(start: u64, len: u64) -> Option<Arc<Shadow>> {
         me: std::sync::OnceLock::new(),
 settle: std::sync::atomic::AtomicU32::new(0),
                 piece_settle: std::sync::OnceLock::new(),
+                    lazy_pending: Mutex::new(Default::default()),
         size: len,
     });
     let shadow = Arc::new(shadow);
@@ -7073,6 +7109,7 @@ fn loose(address: u64, end: u64, unsized_ask: bool, any: bool) -> Option<Arc<Sha
                 me: std::sync::OnceLock::new(),
 settle: std::sync::atomic::AtomicU32::new(0),
                 piece_settle: std::sync::OnceLock::new(),
+                    lazy_pending: Mutex::new(Default::default()),
                 size: len,
             };
             (on_card, Some(card))

@@ -2795,6 +2795,30 @@ fn compare_skip_every() -> u64 {
     *N.get_or_init(|| std::env::var("VICTORY_COMPARE_BACKOFF_EVERY").ok().and_then(|v| v.trim().parse().ok()).filter(|&n: &u64| n > 1).unwrap_or(2))
 }
 
+/// Whether the compare leaves out pieces the title's CPU has not written
+/// since their last compare (`VICTORY_LAZY_COMPARE=1`; off by default). The
+/// probe (`VICTORY_LAZY_PROBE=1`) measured the title's CPU touching 6.5% of
+/// the biggest carded copy's pages in 150 s of play: the shaders' writes to
+/// the rest are never seen by the title's CPU, so comparing those pieces
+/// every submission only spends the card's time. A piece the title's CPU
+/// writes is compared every submission it is written (its CPU side must be
+/// whole before the next send-up, or stale neighbours would be sent over
+/// what the shaders wrote); a write to a piece left out puts it back into
+/// the pending set. A sampled full compare ([`lazy_sample_every`]) keeps
+/// GPU writes to left-out pieces from being lost for long.
+fn lazy_compare() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_LAZY_COMPARE").is_some_and(|v| v == "1"))
+}
+
+/// One submission in this many compares everything regardless of the lazy
+/// filter (`VICTORY_LAZY_SAMPLE_EVERY`, 32): GPU writes to pieces the
+/// title's CPU has not written recently are picked up then.
+fn lazy_sample_every() -> u64 {
+    static N: OnceLock<u64> = OnceLock::new();
+    *N.get_or_init(|| std::env::var("VICTORY_LAZY_SAMPLE_EVERY").ok().and_then(|v| v.trim().parse().ok()).filter(|&n: &u64| n > 1).unwrap_or(32))
+}
+
 /// Whether this submission leaves the piece's compare out
 /// ([`compare_backoff`]): its settle counter reached [`compare_skip_after`]
 /// and the submission is not one of the [`compare_skip_every`] that compare
@@ -5811,6 +5835,26 @@ impl Host {
                                     let r = &plan.ranges[idx];
                                     for p in 0..r.span.pieces {
                                         let piece = r.span.first + p;
+                                        // The lazy compare ([`lazy_compare`]):
+                                        // pieces the title's CPU has not
+                                        // written since their last compare are
+                                        // left out (zeroed results dword), but
+                                        // a sampled submission compares all.
+                                        if lazy_compare()
+                                            && !r.picked
+                                            && !r.shadow.card_lazy_takes(piece as usize)
+                                            && !epoch.is_multiple_of(lazy_sample_every())
+                                        {
+                                            // SAFETY: the results' mapping, under
+                                            // the work's lock; the slot is this
+                                            // piece's.
+                                            unsafe {
+                                                (work.differs.1 as *mut u32)
+                                                    .add((r.at + p) as usize)
+                                                    .write(0)
+                                            };
+                                            continue;
+                                        }
                                         if backoff_active
                                             && !r.picked
                                             && piece_compare_skip(&r.shadow, piece, epoch)
