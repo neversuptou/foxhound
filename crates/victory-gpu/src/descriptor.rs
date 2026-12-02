@@ -1223,7 +1223,7 @@ const DSV_TAG: u32 = u32::from_le_bytes(*b"vDSV");
 
 /// A shader view or sampler as the title described it (descriptions in the
 /// host's layout, kept as words), for the host to build its own from.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(crate) enum View {
     /// Constant buffer: GPU address and size.
     Constant(u64, u32),
@@ -1283,9 +1283,9 @@ impl View {
 struct Views {
     /// Each entry's view and generation.
     list: Vec<(View, u32)>,
-    index: std::collections::BTreeMap<View, u32>,
+    index: std::collections::HashMap<View, u32>,
     /// Entries naming each resource.
-    by_resource: std::collections::BTreeMap<usize, Vec<u32>>,
+    by_resource: std::collections::HashMap<usize, Vec<u32>>,
     free: Vec<u32>,
 }
 
@@ -1294,23 +1294,27 @@ struct Views {
 /// (`entry` / `forget`).
 struct ViewShapes {
     list: Vec<Shape>,
-    index: std::collections::BTreeMap<Shape, u32>,
+    index: std::collections::HashMap<Shape, u32>,
 }
 
 /// Read far more often than written: every slot a draw reads through a
 /// table is looked up here, on several recording threads at once in the
 /// world. Readers share it; only a view not seen before (a new table entry)
 /// and a released resource take it alone.
-static VIEWS: std::sync::RwLock<Views> = std::sync::RwLock::new(Views {
-    list: Vec::new(),
-    index: std::collections::BTreeMap::new(),
-    by_resource: std::collections::BTreeMap::new(),
-    free: Vec::new(),
+static VIEWS: std::sync::LazyLock<std::sync::RwLock<Views>> = std::sync::LazyLock::new(|| {
+    std::sync::RwLock::new(Views {
+        list: Vec::new(),
+        index: std::collections::HashMap::new(),
+        by_resource: std::collections::HashMap::default(),
+        free: Vec::new(),
+    })
 });
 
-static VIEW_SHAPES: std::sync::RwLock<ViewShapes> = std::sync::RwLock::new(ViewShapes {
-    list: Vec::new(),
-    index: std::collections::BTreeMap::new(),
+static VIEW_SHAPES: std::sync::LazyLock<std::sync::RwLock<ViewShapes>> = std::sync::LazyLock::new(|| {
+    std::sync::RwLock::new(ViewShapes {
+        list: Vec::new(),
+        index: std::collections::HashMap::new(),
+    })
 });
 const VIEW_TAG: u32 = u32::from_le_bytes(*b"vVIE");
 

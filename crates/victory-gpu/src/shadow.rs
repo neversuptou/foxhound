@@ -5681,6 +5681,15 @@ impl Shadow {
             return self.copy(from, to);
         };
         let whole = !known && card.before.get().is_none();
+        if whole && !crate::host::upcheck::on() {
+            let copied = self.copy(from, to) as u64;
+            SEND[0].fetch_add(copied, Ordering::Relaxed);
+            if copied > 0 {
+                SEND[2].fetch_add(copied, Ordering::Relaxed);
+                SEND[3].fetch_add(1, Ordering::Relaxed);
+            }
+            return copied as usize;
+        }
         let start = self.start as usize;
         let mut stat_checked = 0u64;
         let mut stat_unchanged = 0u64;
