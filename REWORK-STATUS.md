@@ -45,11 +45,10 @@
 - Вывод: шейдер-патчи Leila исчерпаны. Из их набора остались непортированными 0002/0004/0007/0011/0014/0022/0026-0028 (CPU/VRAM/качество).
 
 ## ОЧЕРЕДЬ ИДЕЙ (по убыванию ценности)
-1. **Текущая лучшая база (`299e180` / `a14e595`, без 0022):** фикс чанкинга `wide_chunks` в 0030 + Leila 0007 (`refreshes` 22–35→12–14 мс, на ~9.6k draws **15.2–15.8 fps**, макс 17.1).
-   - **Отвергнуто сегодня:**
-     - `VICTORY_PLACED_ORDER=1` + `VICTORY_PLACED_READS=1` (удвоили `card_steps` 6.9k→12.8k fills, медиана 12.8, фризы до 6.6 — убрано из `PLAY.cmd`).
-     - `VICTORY_ASK_FIRST=1` (`refreshes` улетели в 52–150 мс, просадки до 4–6 fps — убрано из `PLAY.cmd`).
-     - `Leila 0022` (снятие 651 МБ резерва RT на 8 ГБ RTX 5060 сдвинуло VRAM к свопу драйвера: `on the GPU` вырос до 23–44 мс, медиана упала 15.2→14.0 — `git revert ac77774`).
-     - `VICTORY_COMPARE_BACKOFF_AFTER=4 / EVERY=4` (откачено в `PLAY.cmd` на дефолт `8/2`).
-2. Следующие кандидаты: разбор `waiting for title memory to hold still` (провалы в движении при ремаппинге памяти), Leila 0014 (быстрый preload пайплайнов), Leila 0011 (HDR clamp — чинит чёрное солнце, VISUAL FIX).
-3. Глобально: мердж draw-вызовов в нашем слое (8.7–13.5k draws/кадр — большой проект).
+1. **Текущая лучшая база (`299e180` + обновлённый `PLAY.cmd`, подтверждено на 172 замерах / 15 мин):**
+   - В коде: фикс чанкинга `wide_chunks` в 0030 + Leila 0007 (`sweep_every_ms` 15с + `commit_growth`).
+   - В `PLAY.cmd`: `VICTORY_SUBMIT_SPLIT=1`, `VICTORY_OFF_LINE=1`, `VICTORY_TEXTURE_NO_WAIT=1`, `VICTORY_FAULT_UNLOCKED=1`, `VICTORY_TEXTURE_STAGE_MS=8`, `VICTORY_TEXSPK_PASS_MS=4`.
+   - **Результат (172 замера):** медиана **`17.3 fps`** (макс **`19.4`**, 5.2–5.9k draws: **17.5–18.9 fps**, 11k draws: **13.0–13.8 fps**), `Prep` **32–37 мс**, `Max Tex` **6.3 мс**, `waiting for title memory`: **0.0 мс**, `write watch`: **7.7–8.8 мс**.
+   - **Отвергнуто:** `VICTORY_PLACED_ORDER/READS`, `VICTORY_ASK_FIRST`, `Leila 0022` (сдвинул 8 ГБ VRAM к свопу), `COMPARE_BACKOFF 4/4`.
+2. Следующие кандидаты: добить оставшиеся `10–12 мс` простоя GPU за `refreshes` (`15–17 мс`), Leila 0014 (быстрый preload пайплайнов), Leila 0011 (HDR clamp — чинит чёрное солнце, VISUAL FIX).
+3. Глобально: мердж draw-вызовов в нашем слое (5–11k draws/кадр — большой проект).
