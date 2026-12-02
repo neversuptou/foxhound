@@ -6233,6 +6233,12 @@ fn lookup(address: u64, len: u64, any: bool) -> Option<Arc<Shadow>> {
                     len = buf_len,
                     "a buffer's host copy is in the card's memory"
                 );
+                if crate::lazyprobe::asked() {
+                    // SAFETY for the probe: `data` is the copy's CPU-side
+                    // mapping (the card side the shaders use is elsewhere).
+                    crate::lazyprobe::set_enabled();
+                    crate::lazyprobe::offer(data as usize, size as usize);
+                }
                 let card = Card {
                     staging: buffer,
                     before: std::sync::OnceLock::new(),

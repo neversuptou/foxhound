@@ -3740,6 +3740,17 @@ pub(crate) fn install() {
         {
             return EXCEPTION_CONTINUE_EXECUTION;
         }
+        // The lazy-compare probe (`VICTORY_LAZY_PROBE=1`): the page is
+        // counted and made readable, once.
+        if r.ExceptionCode == EXCEPTION_ACCESS_VIOLATION as NTSTATUS
+            && r.NumberParameters >= 2
+            && crate::lazyprobe::fault(
+                r.ExceptionInformation[1],
+                r.ExceptionInformation[0] == WRITE,
+            )
+        {
+            return EXCEPTION_CONTINUE_EXECUTION;
+        }
         if r.ExceptionCode != EXCEPTION_ACCESS_VIOLATION as NTSTATUS
             || r.NumberParameters < 2
             || r.ExceptionInformation[0] != WRITE
