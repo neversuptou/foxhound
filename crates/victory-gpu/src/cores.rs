@@ -5,6 +5,11 @@
 /// The system's processor sets of group 0: each one's id and its efficiency
 /// class (higher is faster).
 fn cpu_sets() -> Vec<(u32, u8)> {
+    cpu_sets_full().into_iter().map(|(id, class, _)| (id, class)).collect()
+}
+
+/// [`cpu_sets`] with the logical processor's index too: id, class, index.
+fn cpu_sets_full() -> Vec<(u32, u8, u32)> {
     use windows_sys::Win32::System::SystemInformation::{GetSystemCpuSetInformation, SYSTEM_CPU_SET_INFORMATION};
     use windows_sys::Win32::System::Threading::GetCurrentProcess;
     let mut bytes = 0u32;
@@ -24,7 +29,7 @@ fn cpu_sets() -> Vec<(u32, u8)> {
         // SAFETY: the record's type is CpuSet (the only one there is).
         let set = unsafe { &info.Anonymous.CpuSet };
         if set.Group == 0 {
-            sets.push((set.Id, set.EfficiencyClass));
+            sets.push((set.Id, set.EfficiencyClass, u32::from(set.LogicalProcessorIndex)));
         }
         at += info.Size as usize;
     }
@@ -36,6 +41,24 @@ fn fast_of(sets: &[(u32, u8)]) -> Vec<u32> {
     let best = sets.iter().map(|c| c.1).max().unwrap_or(0);
     let fast: Vec<u32> = sets.iter().filter(|c| c.1 == best).map(|c| c.0).collect();
     if fast.len() == sets.len() { Vec::new() } else { fast }
+}
+
+/// `VICTORY_OUR_CPUS=<first>-<last>` (logical processor numbers, as Task Manager counts them from 0): every
+/// thread of ours that asks ([`ask`]) is kept on those processors, which leaves the others, and the
+/// processors that share a core with them, to the title's own threads (which two long threads of a frame
+/// hold for about 27 ms of its chain). A preference the scheduler keeps unless nothing of it is free. Not
+/// given: as before.
+fn our_cpus() -> Option<&'static [u32]> {
+    static IDS: std::sync::OnceLock<Option<Vec<u32>>> = std::sync::OnceLock::new();
+    IDS.get_or_init(|| {
+        let v = std::env::var("VICTORY_OUR_CPUS").ok()?;
+        let (a, b) = v.trim().split_once('-')?;
+        let (a, b) = (a.trim().parse::<u32>().ok()?, b.trim().parse::<u32>().ok()?);
+        let ids: Vec<u32> = cpu_sets_full().into_iter().filter(|c| (a..=b).contains(&c.2)).map(|c| c.0).collect();
+        tracing::info!(first = a, last = b, sets = ids.len(), "our threads are kept on these processors (VICTORY_OUR_CPUS)");
+        (!ids.is_empty()).then_some(ids)
+    })
+    .as_deref()
 }
 
 /// `VICTORY_FAST_CORES`: 0: no thread asks; 1: the threads a frame waits for
@@ -109,6 +132,12 @@ fn ask(what: &str, from: u32) {
         // SAFETY: this thread's own priority.
         let set = unsafe { SetThreadPriority(GetCurrentThread(), priority) } != 0;
         tracing::debug!(what, priority, set, "the thread's priority (VICTORY_HELPER_PRIORITY)");
+    }
+    if let Some(ids) = our_cpus() {
+        // SAFETY: our own thread and a list of the system's own set ids.
+        let ok = unsafe { SetThreadSelectedCpuSets(GetCurrentThread(), ids.as_ptr(), ids.len() as u32) };
+        tracing::info!(what, ok = ok != 0, "the thread is kept on the processors of VICTORY_OUR_CPUS");
+        return;
     }
     if stage() < from {
         return;
