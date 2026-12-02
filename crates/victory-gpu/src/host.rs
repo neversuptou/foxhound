@@ -4738,6 +4738,7 @@ fn late_line(frames: f64) {
         );
     }
     card_steps::log(frames);
+    crate::gpu_owned::log(frames);
     crate::port::log(frames);
     crate::picked::log(frames);
     #[cfg(feature = "diagnostics")]
@@ -5732,27 +5733,14 @@ impl Host {
                         }
                         let jobs_gpu = work.jobs.0.GetGPUVirtualAddress();
                         let jobs_cap = (work.jobs.2 / 8) as u32;
+                        let backoff_active = compare_backoff() && !epoch.is_multiple_of(compare_skip_every());
                         let mut bound_batch: Option<bool> = None;
                         let mut last_bound = (0u64, 0u64);
                         for (key, total_pieces_u64, indices) in groups {
-                            let batch_pieces = (indices.len() > 1)
-                                .then(|| u32::try_from(total_pieces_u64).ok())
-                                .flatten()
-                                .filter(|&t| t <= jobs_cap - work.jobs_taken);
-                            if let Some(total_pieces) = batch_pieces {
-                                if bound_batch != Some(true) {
-                                    list.SetComputeRootSignature(&work.batch_root);
-                                    list.SetPipelineState(&work.batch_pso);
-                                    list.SetComputeRootShaderResourceView(2, jobs_gpu);
-                                    list.SetComputeRootUnorderedAccessView(4, differs_gpu);
-                                    bound_batch = Some(true);
-                                    last_bound = (0, 0);
-                                }
-                                if last_bound != (key.buf_gpu, key.before_gpu) {
-                                    list.SetComputeRootShaderResourceView(1, key.buf_gpu);
-                                    list.SetComputeRootUnorderedAccessView(3, key.before_gpu);
-                                    last_bound = (key.buf_gpu, key.before_gpu);
-                                }
+                            let use_batch = (indices.len() > 1
+                                || (backoff_active && indices.iter().any(|&idx| !plan.ranges[idx].picked)))
+                                && u32::try_from(total_pieces_u64).is_ok_and(|t| t <= jobs_cap - work.jobs_taken);
+                            if use_batch {
                                 let first_job = work.jobs_taken;
                                 let mut out = (work.jobs.1 as *mut [u32; 2]).add(first_job as usize);
                                 // Pieces whose settle counter backs them off
@@ -5766,17 +5754,13 @@ impl Host {
                                     let r = &plan.ranges[idx];
                                     for p in 0..r.span.pieces {
                                         let piece = r.span.first + p;
-                                        if !r.picked
+                                        if backoff_active
+                                            && !r.picked
                                             && piece_compare_skip(&r.shadow, piece, epoch)
                                         {
-                                            // SAFETY: the results' mapping, held
-                                            // under the work's lock; the slot is
-                                            // this piece's.
-                                            unsafe {
-                                                (work.differs.1 as *mut u32)
-                                                    .add((r.at + p) as usize)
-                                                    .write(0)
-                                            };
+                                            (work.differs.1 as *mut u32)
+                                                .add((r.at + p) as usize)
+                                                .write(0);
                                             continue;
                                         }
                                         out.write([piece, (r.at + p) * 4]);
@@ -5786,25 +5770,45 @@ impl Host {
                                 }
                                 work.jobs_taken = first_job + dispatched;
                                 if dispatched > 0 {
+                                    if bound_batch != Some(true) {
+                                        list.SetComputeRootSignature(&work.batch_root);
+                                        list.SetPipelineState(&work.batch_pso);
+                                        list.SetComputeRootShaderResourceView(2, jobs_gpu);
+                                        list.SetComputeRootUnorderedAccessView(4, differs_gpu);
+                                        bound_batch = Some(true);
+                                        last_bound = (0, 0);
+                                    }
+                                    if last_bound != (key.buf_gpu, key.before_gpu) {
+                                        list.SetComputeRootShaderResourceView(1, key.buf_gpu);
+                                        list.SetComputeRootUnorderedAccessView(3, key.before_gpu);
+                                        last_bound = (key.buf_gpu, key.before_gpu);
+                                    }
                                     let dispatches =
                                         card_batch_pass(list, key.skew, key.size, first_job, dispatched, key.mode);
                                     CARD_PASSES[2].fetch_add(dispatches, Ordering::Relaxed);
                                 }
                             } else {
-                                if bound_batch != Some(false) {
-                                    list.SetComputeRootSignature(&work.root);
-                                    list.SetPipelineState(&work.pso);
-                                    list.SetComputeRootUnorderedAccessView(3, differs_gpu);
-                                    bound_batch = Some(false);
-                                    last_bound = (0, 0);
-                                }
-                                if last_bound != (key.buf_gpu, key.before_gpu) {
-                                    list.SetComputeRootShaderResourceView(1, key.buf_gpu);
-                                    list.SetComputeRootUnorderedAccessView(2, key.before_gpu);
-                                    last_bound = (key.buf_gpu, key.before_gpu);
-                                }
                                 for idx in indices {
                                     let r = &plan.ranges[idx];
+                                    if backoff_active
+                                        && !r.picked
+                                        && (0..r.span.pieces).all(|p| piece_compare_skip(&r.shadow, r.span.first + p, epoch))
+                                    {
+                                        std::ptr::write_bytes((work.differs.1 as *mut u32).add(r.at as usize), 0, r.span.pieces as usize);
+                                        continue;
+                                    }
+                                    if bound_batch != Some(false) {
+                                        list.SetComputeRootSignature(&work.root);
+                                        list.SetPipelineState(&work.pso);
+                                        list.SetComputeRootUnorderedAccessView(3, differs_gpu);
+                                        bound_batch = Some(false);
+                                        last_bound = (0, 0);
+                                    }
+                                    if last_bound != (key.buf_gpu, key.before_gpu) {
+                                        list.SetComputeRootShaderResourceView(1, key.buf_gpu);
+                                        list.SetComputeRootUnorderedAccessView(2, key.before_gpu);
+                                        last_bound = (key.buf_gpu, key.before_gpu);
+                                    }
                                     card_pass(list, &r.span, key.size, r.at, key.mode);
                                     CARD_PASSES[2].fetch_add(1, Ordering::Relaxed);
                                 }
@@ -5979,6 +5983,19 @@ impl Host {
                     .flat_map(|r| {
                         (0..r.span.pieces).map(move |p| {
                             let flagged = !r.compared || differs.get((r.at + p) as usize).is_none_or(|&d| torn::flagged(d));
+                            if r.compared
+                                && compare_backoff()
+                                && let Some(settle) = r.shadow.card_piece_settle((r.span.first + p) as usize)
+                            {
+                                if flagged {
+                                    settle.store(0, Ordering::Relaxed);
+                                } else {
+                                    let prev = settle.load(Ordering::Relaxed);
+                                    if prev < compare_skip_after() {
+                                        settle.store(prev + 1, Ordering::Relaxed);
+                                    }
+                                }
+                            }
                             let wanted = suspects.map_or(flagged, |s| s.wanted((r.shadow.id(), r.span.first + p), flagged));
                             (std::sync::Arc::as_ptr(&r.shadow) as usize, r.span.first + p, wanted)
                         })

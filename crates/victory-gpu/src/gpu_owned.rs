@@ -344,7 +344,6 @@ pub(crate) fn owns_block_for(block: usize, shadow_ptr: usize) -> bool {
 /// Releases any `GPU_OWNED` blocks overlapping `[start, start + len)` (e.g.
 /// when title memory is unmapped or a buffer is torn down), restoring
 /// `PAGE_READWRITE`.
-#[allow(dead_code)]
 pub(crate) fn release_range(start: usize, len: usize) {
     if !active() || len == 0 {
         return;
@@ -368,6 +367,7 @@ pub(crate) fn release_range(start: usize, len: usize) {
             unsafe {
                 VirtualProtect((block * BLOCK) as *const _, BLOCK, PAGE_READWRITE, &mut old);
             }
+            note_restored(block);
         }
     }
     if removed != 0 {
@@ -375,6 +375,22 @@ pub(crate) fn release_range(start: usize, len: usize) {
     }
     drop(table);
     COND.notify_all();
+}
+
+/// Logs per-frame `VICTORY_GPU_OWNED` telemetry if enabled.
+pub(crate) fn log(frames: f64) {
+    if !on() {
+        return;
+    }
+    let claimed = STATS[0].swap(0, Ordering::Relaxed) as f64 / frames;
+    let steady = STATS[1].swap(0, Ordering::Relaxed) as f64 / frames;
+    let pulls = STATS[2].swap(0, Ordering::Relaxed) as f64 / frames;
+    let pull_ms = STATS[3].swap(0, Ordering::Relaxed) as f64 / 1000.0 / frames;
+    let saved_mb = STATS[4].swap(0, Ordering::Relaxed) as f64 / (1 << 20) as f64 / frames;
+    let live = OWNED_COUNT.load(Ordering::Relaxed);
+    tracing::info!(
+        "GPU-owned blocks per frame (VICTORY_GPU_OWNED=1): {claimed:.1} newly claimed, {steady:.1} steady reclaims ({saved_mb:.1} MB skipped), {pulls:.1} CPU pulls ({pull_ms:.2} ms), {live} blocks currently held"
+    );
 }
 
 /// Dedicated on-demand 64 KiB VRAM→CPU readback engine.
@@ -537,7 +553,10 @@ impl Puller {
                 return false;
             }
             WaitForSingleObject(self.pull_event, INFINITE);
-            // Invalidate CPU cache for the readback range before copying.
+            // Invalidate CPU cache for the readback range before copying, and
+            // only open `dst_title` to `PAGE_READWRITE` right before the memcpy
+            // so sibling threads stay parked on `State::Pulling` during the
+            // GPU fence wait and PCIe copy instead of reading stale bytes.
             let _ = self.readback.Map(
                 0,
                 Some(&D3D12_RANGE {
@@ -546,7 +565,16 @@ impl Puller {
                 }),
                 None,
             );
+            let mut old = 0u32;
+            VirtualProtect(dst_title as *const _, BLOCK, PAGE_READWRITE, &mut old);
             std::ptr::copy_nonoverlapping(self.mapped, dst_title, BLOCK);
+            self.readback.Unmap(
+                0,
+                Some(&D3D12_RANGE {
+                    Begin: 0,
+                    End: 0,
+                }),
+            );
         }
         true
     }
@@ -605,17 +633,17 @@ pub(crate) fn fault(at: usize, is_write: bool) -> bool {
 
     let started = std::time::Instant::now();
     let block_addr = block * BLOCK;
-    let mut old = 0u32;
-    // SAFETY: `block_addr..block_addr + BLOCK` was protected by `reserve` with
-    // `PAGE_NOACCESS`; restoring `PAGE_READWRITE` allows `pull_block` to copy
-    // the fresh GPU bytes into title memory. Other threads faulting this block
-    // remain parked on `State::Pulling` until we finish copying below.
-    unsafe {
-        VirtualProtect(block_addr as *const _, BLOCK, PAGE_READWRITE, &mut old);
-    }
-    let _pulled = with_puller(|p| {
+    let pulled = with_puller(|p| {
         p.pull_block(&shadow.buffer, offset, fence, block_addr as *mut u8)
-    });
+    })
+    .unwrap_or(false);
+    if !pulled {
+        let mut old = 0u32;
+        // SAFETY: fallback if `pull_block` failed before restoring protection.
+        unsafe {
+            VirtualProtect(block_addr as *const _, BLOCK, PAGE_READWRITE, &mut old);
+        }
+    }
     if is_write {
         crate::watch::wrote(block_addr, BLOCK);
     } else {
