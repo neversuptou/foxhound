@@ -45,10 +45,12 @@
 - Вывод: шейдер-патчи Leila исчерпаны. Из их набора остались непортированными 0002/0004/0007/0011/0014/0022/0026-0028 (CPU/VRAM/качество).
 
 ## ОЧЕРЕДЬ ИДЕЙ (по убыванию ценности)
-1. **Текущая лучшая база (`299e180` + обновлённый `PLAY.cmd`, подтверждено на 172 замерах / 15 мин):**
-   - В коде: фикс чанкинга `wide_chunks` в 0030 + Leila 0007 (`sweep_every_ms` 15с + `commit_growth`).
-   - В `PLAY.cmd`: `VICTORY_SUBMIT_SPLIT=1`, `VICTORY_OFF_LINE=1`, `VICTORY_TEXTURE_NO_WAIT=1`, `VICTORY_FAULT_UNLOCKED=1`, `VICTORY_TEXTURE_STAGE_MS=8`, `VICTORY_TEXSPK_PASS_MS=4`.
-   - **Результат (172 замера):** медиана **`17.3 fps`** (макс **`19.4`**, 5.2–5.9k draws: **17.5–18.9 fps**, 11k draws: **13.0–13.8 fps**), `Prep` **32–37 мс**, `Max Tex` **6.3 мс**, `waiting for title memory`: **0.0 мс**, `write watch`: **7.7–8.8 мс**.
+1. **Текущая лучшая база (`2517e99` + обновлённый `PLAY.cmd`):**
+   - Бэкап предыдущего стабильного чекпоинта: git-тег `v-17.3fps-stable` (`da2cec8`) + папка `C:\gta6\GTA6.Xbox.v1.0.2.1-CYBERLEEK\backup-17.3fps\`.
+   - В коде: фикс чанкинга `wide_chunks` в 0030 + Leila 0007 (`sweep_every_ms` 15с + `commit_growth`) + батчинг лока `card.dirty` в `Shadow::take()` (`2517e99`).
+   - В `PLAY.cmd`: `VICTORY_SUBMIT_SPLIT=1`, `VICTORY_OFF_LINE=1`, `VICTORY_TEXTURE_NO_WAIT=1`, `VICTORY_FAULT_UNLOCKED=1`, `VICTORY_TEXTURE_STAGE_MS=8`, `VICTORY_TEXSPK_PASS_MS=4`, `VICTORY_WIDE_THREADS=5`, `VICTORY_LAND_THREADS=4`, `VICTORY_COMPARE_BACKOFF_AFTER=6`, `VICTORY_COMPARE_BACKOFF_EVERY=3`.
+   - **Результаты:**
+     - Обычные зоны (~5.2–6.0k draws): **17.3–18.9 fps** (макс **19.4**), `Max Tex` **6.3–6.7 мс**, `waiting for title memory`: **0.0 мс**.
+     - Плотные зоны (~9 000 draws): **14.6–15.8 fps** (было 10.4–12.2 утром), `Cpy` упал до **10.1–12.8 мс**, `landing` `8.14→6.19 мс`, мерцаний с `6/3` нет.
    - **Отвергнуто:** `VICTORY_PLACED_ORDER/READS`, `VICTORY_ASK_FIRST`, `Leila 0022` (сдвинул 8 ГБ VRAM к свопу), `COMPARE_BACKOFF 4/4`.
-2. Следующие кандидаты: добить оставшиеся `10–12 мс` простоя GPU за `refreshes` (`15–17 мс`), Leila 0014 (быстрый preload пайплайнов), Leila 0011 (HDR clamp — чинит чёрное солнце, VISUAL FIX).
-3. Глобально: мердж draw-вызовов в нашем слое (5–11k draws/кадр — большой проект).
+2. Следующие кандидаты: Leila 0014 (быстрый preload пайплайнов), Leila 0011 (HDR clamp — чинит чёрное солнце, VISUAL FIX), либо дальнейший разбор GPU-стороны (5–11k draws/кадр).
