@@ -187,3 +187,7 @@
 - List-потоки: State::bind 59% (prepare_for 45%, make_listed_into 22%, readable 13%, make_twinned 13%), btree-поиски в горячем пути.
 - A/B (одна сборка, ±1.2 fps шум между base/base2 = 22.9/20.6): --high (класс процесса) 23.4 / min 15.3; PRIORITY_TIERS=2,2,0+high 23.5 / min 15.0; TIERS=1,1,0 21.6; THIN_THREADS=3 22.2. Разница в пределах шума, возможно +1 к минимуму от high-класса. LATE_FENCE: 22.0 vs 21.8 (шум).
 - Инструменты: scripts/symprof.py (символизация профиля), exp.py --high, ab.py (серии A/B, ';' разделитель).
+
+## ДЕПЛОЙ (2026-12-02): в папку игры поставлена сборка upstream-batch2 (md5 a82937f6…; 8 апстрим-коммитов + ручной PRESENT_ASIDE + 1902202 + LATE_FENCE код [выкл]) с VICTORY_PRESENT_ASIDE=1 в PLAY.cmd и PLAY-KEYS.cmd (PLAY-FG.cmd не менялся). Замер этой конфигурации: медиана 21.8, min 16.3, max 29.7 (3235 draws).
+- Откат: victory-base.exe (исходный, md5 de9b0694…) → копировать как victory.exe; PLAY*.cmd.bak-orig; плюс backup-15.8-stable\.
+- Первый запуск нового exe = холодный шейдер-кэш.

@@ -4399,6 +4399,21 @@ fn split<T>(lists: Vec<T>, order: Vec<usize>, cut: usize) -> Result<[Run<T>; 2],
     Ok([(a, x), (b, y)])
 }
 
+/// Whether `fence` will reach `value` once the flights already sent to the
+/// host queue have run (`VICTORY_LATE_FENCE=1`). On a single FIFO host queue,
+/// a waiting queue can submit right behind the in-flight signal without
+/// stalling the sender thread for the GPU to drain.
+pub(crate) fn late_fence_met(fence: usize, value: u64) -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    if !*ON.get_or_init(|| std::env::var_os("VICTORY_LATE_FENCE").is_some_and(|v| v == "1")) {
+        return false;
+    }
+    let line = line();
+    line.line
+        .iter()
+        .any(|item| matches!(item, Late::Signal(f, v) if *f == fence && *v >= value))
+}
+
 /// A fence signal on a queue ([`late`]): goes behind the flights in the
 /// air, if there are any, and is set when they are settled. Whether it
 /// did; if not the caller sets the fence now.
