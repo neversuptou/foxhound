@@ -47,7 +47,7 @@ def main():
         time.sleep(secs); kill(); time.sleep(3)
         dst = os.path.join(RUNS, name + ".log")
         shutil.copy(os.path.join(GAME, "crash-bt.log"), dst)
-        os.remove(cmd)
+        if os.path.exists(cmd): os.remove(cmd)
         rows = parse(dst)
     if not rows:
         print("no gameplay rows"); return
