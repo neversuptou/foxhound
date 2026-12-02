@@ -217,6 +217,8 @@ mod tests {
 
         let mut f = std::ptr::null();
         assert_eq!(create(std::ptr::null(), 1, 0, &FENCE_IIDS[0], &mut f), S_OK);
+    #[cfg(windows)]
+    let addr = (&raw const fence.value).cast();
         assert_eq!(slot::<extern "system" fn(This) -> u64>(f, 0x40)(f), 1);
         // SAFETY: plain auto-reset event.
         let event = unsafe { CreateEventW(std::ptr::null(), 0, 0, std::ptr::null()) };
@@ -226,6 +228,14 @@ mod tests {
         assert_eq!(wait(f, 5, event), S_OK);
         // SAFETY: a valid event.
         assert_ne!(unsafe { WaitForSingleObject(event, 0) }, WAIT_OBJECT_0);
+    drop(waiters);
+    drop(live);
+    #[cfg(windows)]
+    // SAFETY: wake any thread blocked in WaitOnAddress on the fence's GPU VA;
+    // WakeByAddressAll uses the address as a key without dereferencing it.
+    unsafe {
+        windows_sys::Win32::System::Threading::WakeByAddressAll(addr);
+    }
         assert_eq!(signal(f, 5), S_OK);
         // SAFETY: as above.
         assert_eq!(unsafe { WaitForSingleObject(event, 0) }, WAIT_OBJECT_0);
@@ -239,6 +249,36 @@ mod tests {
         assert_eq!(unsafe { *(at as *const u64) }, 5);
         // SAFETY: ours.
         unsafe { CloseHandle(event) };
+        assert_eq!(slot::<extern "system" fn(This) -> u32>(f, 0x10)(f), 0);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_write_at_the_fence_address_wakes_wait_on_address() {
+        use windows_sys::Win32::System::Threading::WaitOnAddress;
+
+        let mut f = std::ptr::null();
+        assert_eq!(create(std::ptr::null(), 0, 0, &FENCE_IIDS[0], &mut f), S_OK);
+        let at = slot::<extern "system" fn(This) -> u64>(f, 0x60)(f) as usize;
+        let writer = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(25));
+            crate::queue::Written::Value(42).write(at as *mut u8, 8);
+        });
+        let undesired = 0u64;
+        let start = std::time::Instant::now();
+        // SAFETY: `at` points to the live fence's 8-byte atomic value.
+        let woke = unsafe {
+            WaitOnAddress(
+                at as *const c_void,
+                (&raw const undesired).cast(),
+                size_of::<u64>(),
+                5000,
+            )
+        };
+        assert_ne!(woke, 0, "WaitOnAddress must wake on fence::written instead of timing out");
+        assert!(start.elapsed() < std::time::Duration::from_secs(2));
+        assert_eq!(completed(f), 42);
+        writer.join().unwrap();
         assert_eq!(slot::<extern "system" fn(This) -> u32>(f, 0x10)(f), 0);
     }
 
