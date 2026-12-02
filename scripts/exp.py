@@ -6,7 +6,7 @@ RUNS = r"F:\mine\foxhound\runs"
 os.makedirs(RUNS, exist_ok=True)
 
 def kill():
-    for n in ("victory.exe", "victory-diag.exe", "game_scarlett_master.exe"):
+    for n in ("victory.exe", "victory-diag.exe", "victory-new.exe", "victory-base.exe", "game_scarlett_master.exe"):
         subprocess.run(["taskkill", "/F", "/IM", n], capture_output=True)
     subprocess.run(["powershell", "-NoProfile", "-Command",
         "Get-Process | ? {$_.Name -like 'victory_gpu*'} | Stop-Process -Force"], capture_output=True)
