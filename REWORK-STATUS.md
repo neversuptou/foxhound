@@ -99,6 +99,12 @@
 - Это ответ на «минималка = средний»: главный источник фризов в движении (целые 64КБ посылки при стриминге) устранён. Куски compare объём не изменил (17.5k) — но send-всплески ушли.
 - ОСТОРОЖНО при будущих портах: не сломать dword-гранулярность send-up.
 
+## VIEW_SHAPES SPLIT + THIN_THREADS=4 + FRESH_OPEN=0 (2026-12-02, МИН 9.6 → 13.9 FPS!)
+- Диагностика просадок 9.6–11.8 fps показала 40 мс простоя `while the title had not submitted`: 8 потоков `VICTORY_THIN` (211 мс CPU/кадр) на 6-ядерном i5-12400F душили потоки самой игры + ловили **237 мс ожидания за 5с** на глобальном `VIEWS` `RwLock`.
+- В `descriptor.rs`: append-only таблица `shapes` вынесена в отдельный `VIEW_SHAPES: RwLock` (чтение `placed_of`/`shape_index` больше не блокируется на `forget()`/`entry()`) + в `forget()` добавлена быстрая read-проверка `by_resource.contains_key` до `views_write()`.
+- В `PLAY.cmd` и `PLAY-KEYS.cmd`: добавлены `VICTORY_THIN_THREADS=4` и `VICTORY_FRESH_OPEN=0`.
+- Замер `PLAY-KEYS.cmd` (160с, avg 5080 draws, до 6717 draws): **медиана 16.8 fps** (было 15.2), **min 13.9 fps** (было 9.6, +45% — ноль просадок ниже 13.9 даже на 6.7k draws!), **max 19.5 fps**, `VIEWS` lock wait **237 → 48 мс (-80%)**, `VICTORY_THIN` **211 → 154–158 мс/кадр**, `while the title had not submitted` **39.7 → 2–4 мс**.
+
 ## ОЧЕРЕДЬ ИДЕЙ (по убыванию ценности)
 1. **Текущий билд (поверх `v-20fps-smooth` / `backup-20fps-smooth\`):**
    - База `v-20fps-smooth`: фикс чанкинга `wide_chunks` (0030) + Leila 0007 + батчинг `card.dirty` в `Shadow::take()` + отложенная уборка `card_done`/`own.landed`/`release_tables` после `Late::Signal` + убран лишний `title_memory_reading()` и аллокация буфера из `texback::land()`.
