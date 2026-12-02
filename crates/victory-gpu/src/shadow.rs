@@ -5159,6 +5159,7 @@ impl Shadow {
             /// A page of title memory, as read.
             static TITLE: std::cell::RefCell<Vec<u8>> = const { std::cell::RefCell::new(Vec::new()) };
             static RUNS: std::cell::RefCell<Vec<(usize, usize)>> = const { std::cell::RefCell::new(Vec::new()) };
+            static DIRTY: std::cell::RefCell<Vec<(usize, usize)>> = const { std::cell::RefCell::new(Vec::new()) };
         }
         let Some(card) = self.card.as_ref().filter(|_| self.changes_only.load(Ordering::Relaxed) || send_changed()) else {
             if known && self.card.is_some() && self.landing.load(Ordering::Acquire) && land_echo() && !crate::host::upcheck::on() {
@@ -5174,42 +5175,49 @@ impl Shadow {
         let mut stat_runs = 0u64;
         TITLE.with_borrow_mut(|title| {
             RUNS.with_borrow_mut(|runs| {
-                title.resize(PAGE, 0);
-                let mut at = from;
-                while at < to {
-                    let n = (PAGE - at % PAGE).min(to - at);
-                    let title = &mut title[..n];
-                    // (Pages that are not there read as zeros.)
-                    crate::host::copy_mapped(title.as_mut_ptr(), at as *const u8, n, false);
-                    // SAFETY: inside the mapping of the copy's CPU side, which
-                    // nothing else reads or writes there (the card copies from
-                    // it): no shader's range holds it, and the parts of a
-                    // refresh lie apart.
-                    let held = unsafe { std::slice::from_raw_parts_mut(self.data.add(at - start), n) };
-                    let was = crate::host::upcheck::on().then(|| held.to_vec());
-                    if whole {
-                        runs.clear();
-                        runs.push((0, n));
-                    } else {
-                        word_runs_into(at, held, title, runs);
+                DIRTY.with_borrow_mut(|dirty_batch| {
+                    dirty_batch.clear();
+                    title.resize(PAGE, 0);
+                    let mut at = from;
+                    while at < to {
+                        let n = (PAGE - at % PAGE).min(to - at);
+                        let title = &mut title[..n];
+                        // (Pages that are not there read as zeros.)
+                        crate::host::copy_mapped(title.as_mut_ptr(), at as *const u8, n, false);
+                        // SAFETY: inside the mapping of the copy's CPU side, which
+                        // nothing else reads or writes there (the card copies from
+                        // it): no shader's range holds it, and the parts of a
+                        // refresh lie apart.
+                        let held = unsafe { std::slice::from_raw_parts_mut(self.data.add(at - start), n) };
+                        let was = crate::host::upcheck::on().then(|| held.to_vec());
+                        if whole {
+                            runs.clear();
+                            runs.push((0, n));
+                        } else {
+                            word_runs_into(at, held, title, runs);
+                        }
+                        if !runs.is_empty() {
+                            let base_off = at - start;
+                            for &(a, len) in runs.iter() {
+                                held[a..a + len].copy_from_slice(&title[a..a + len]);
+                                stat_copied += len as u64;
+                            }
+                            self.changed_runs(base_off, runs);
+                            push_dirty_runs(dirty_batch, runs.iter().map(|&(a, len)| (base_off + a, base_off + a + len)));
+                            stat_runs += runs.len() as u64;
+                        } else {
+                            stat_unchanged += n as u64;
+                        }
+                        if let Some(was) = was {
+                            crate::host::upcheck::note(self.id, at - start, &was, held);
+                        }
+                        stat_checked += n as u64;
+                        at += n;
                     }
-                    for &(a, len) in runs.iter() {
-                        held[a..a + len].copy_from_slice(&title[a..a + len]);
+                    if !dirty_batch.is_empty() {
+                        self.card_changed_runs(dirty_batch.iter().copied());
                     }
-                    self.changed_runs(at - start, runs);
-                    self.card_changed_runs(runs.iter().map(|&(a, len)| (at - start + a, at - start + a + len)));
-                    if let Some(was) = was {
-                        crate::host::upcheck::note(self.id, at - start, &was, held);
-                    }
-                    stat_checked += n as u64;
-                    if runs.is_empty() {
-                        stat_unchanged += n as u64;
-                    } else {
-                        stat_copied += runs.iter().map(|r| r.1 as u64).sum::<u64>();
-                        stat_runs += runs.len() as u64;
-                    }
-                    at += n;
-                }
+                });
             });
         });
         SEND[0].fetch_add(stat_checked, Ordering::Relaxed);
