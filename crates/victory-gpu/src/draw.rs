@@ -647,6 +647,7 @@ fn mesh_test() -> u8 {
     *ON.get_or_init(|| match std::env::var("VICTORY_MESH_TEST").as_deref() {
         Ok("skip") => 1,
         Ok("scissor") => 2,
+        Ok("noexec") => 3,
         _ => 0,
     })
 }
@@ -4541,7 +4542,9 @@ impl State {
                 once!(x, "a mesh dispatch of more groups than the host takes: cut");
             }
             // SAFETY: an open list with everything set.
-            unsafe { l6.DispatchMesh(x.min(65_535), 1, 1) };
+            if mesh_test() != 3 {
+                unsafe { l6.DispatchMesh(x.min(65_535), 1, 1) };
+            }
             self.drew(Some(p));
             self.mesh_scissor(list, false);
             DRAWN.fetch_add(1, Ordering::Relaxed);
@@ -5611,6 +5614,9 @@ impl State {
                 }
                 // SAFETY: an open list with everything set; the scratch buffer and
                 // host copies are kept alive by the list, and the signature is cached.
+                // `VICTORY_MESH_TEST=noexec` (an experiment): everything is recorded as ever, the
+                // mesh executions themselves are not (the card's part of them, told from ours).
+                if !(kind == MESH && mesh_test() == 3) {
                 unsafe {
                     list.list.ExecuteIndirect(
                         signature,
@@ -5621,6 +5627,7 @@ impl State {
                         counter.as_ref().map_or(0, |(s, at)| s.offset(*at)),
                     )
                 };
+                }
                 if kind == MESH {
                     self.mesh_scissor(list, false);
                 }
