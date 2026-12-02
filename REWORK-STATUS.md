@@ -1,0 +1,40 @@
+# STATUS: foxhound custom-8gb-perf / global-rework (2026-12-02, день)
+> Файл для агента-преемника. Обновлять при каждом шаге. Пиши по-русски.
+
+## ЦЕЛЬ
+Реальные 30 fps (без FG) в тяжёлой сцене GTA6-recomp (foxhound) на RTX 5060 8GB.
+Сейчас: ~13 fps среднее (макс 20), в движении 12, стоя до 19. Упор GPU: рендер тайтла (~25-30 мс) + наш compare-хэш (~15-20 мс) + стриминг.
+
+## ГДЕ ЧТО
+- Репо: F:\mine\foxhound, ветки: `custom-8gb-perf` (стабильная, коммит 4d2e610+cebc26b), `global-rework` (текущая, для экспериментов; отпочкована от cebc26b).
+- Игра: C:\gta6\GTA6.Xbox.v1.0.2.1-CYBERLEEK\, exe копируется как victory.exe (только когда victory.exe НЕ запущен!).
+- Апстрим-референсы: F:\mine\upstream-ref\ {Leila, mandy, VIctory-xmem, ReVIctory}.
+- Этот файл: F:\mine\foxhound\REWORK-STATUS.md.
+
+## СДЕЛАНО И В БИЛДЕ (стабильно, custom-8gb-perf)
+- Guard merge_under_writes (фикс RefCell-паники), dirty-join 64B (посылки 33k→9k/кадр), piece-level compare backoff (compare 46k→19k кусков/кадр; VICTORY_COMPARE_BACKOFF=0 откат; дефолты AFTER=8/EVERY=2), мышь (victory-input поток above-normal, VICTORY_INPUT_POLL_MS), фикс лаунчера (DLSS preset "auto"), Leila 0030/0029/0010 (0010 opt-in: VICTORY_PLACED_TITLE=1; в сцене юзера не срабатывает — счётчик 0).
+- Хронология и все вердикты: см. память агента gta6recomp-fake-port.md (подробно) + git log custom-8gb-perf.
+
+## В РАБОТЕ (global-rework)
+- Leila шейдер-патчи 0021/0023/0024 портированы и... ЗАМЕР НЕ СОСТОЯЛСЯ: первый запуск был с ГОЛЫМ конфигом (без ~60 VICTORY_ переключателей) → 5fps/200ms был МУСОРНЫЙ замер (не вина патчей!). Патчи ОТКАЧЕНЫ из дерева (git checkout ambient.rs draw.rs на cebc26b) — вернуть из git show или патчей F:\mine\upstream-ref\Leila\engine\patches\002{1,3,4}.
+- ЗАПУЩЕН правильный замер: PLAY-KEYS.cmd (полный конфиг PLAY.cmd + VICTORY_KEYS=40:Enter,55:Enter,70:Enter,85:Enter — автонажатие Enter, мир грузится сам). Результат не прочитан (прервано). Прочитать: grep "fps," crash-bt.log (последние строки после старта ~23:5x UTC / 02:5x local). 5744 draws/frame = gameplay.
+- ЕСЛИ 0021+0023+0024 снова дадут 5fps С ПОЛНЫМ конфигом → виноваты патчи: откатить, тестировать ПО ОДНОМУ (0021 имеет VICTORY_RAYMISS_KEEP=1 откатычик; 0023/0024 без свитчей — править код).
+
+## КАК ТЕСТИРОВАТЬ (протокол)
+1. cargo build --release -p victory ТОЛЬКО через bat: call vcvars64.bat + PATH=%USERPROFILE%\.cargo\bin первым (иначе GNU link.exe из Git Bash ломает). Тест-прогон убивает процессы victory_gpu-* при LNK1104.
+2. cp target/release/victory.exe в папку игры (игра должна быть закрыта).
+3. Первый запуск нового exe = холодный шейдер-кэш (3-10 мин фризов — НЕ баг).
+4. Замер: PLAY.cmd/PLAY-KEYS.cmd пишут crash-bt.log (stderr) в папке игры. Строки "fps, ... draws/frame": <1000 draws = меню (не считать!), ~5-9k = gameplay.
+5. Вербальные цифры юзера важнее логов: он в игре, логи могут ловить меню.
+
+## ЛОВУШКИ
+- Каждый новый exe = новый хэш = холодный кэш (фризы первого запуска).
+- cargo в PATH Git Bash нет; rustup 1.98.1-msvc установлен; rust-toolchain.toml пин 1.98.1 не менять.
+- Юзер не хочет FG («нужен реальный 30») — PLAY-FG.cmd есть, работает (2x интерполяция подтверждена).
+- GPU-bound в движении (~60-70 мс карты: тайтл ~25-30 + наш compare ~15-20 + стриминг), CPU prepare 33-40 мс.
+- Мерцание текстур (футболка) = след piece backoff; если юзер попросит убрать — VICTORY_COMPARE_BACKOFF=0 или исключить текстурные копии из скипа.
+
+## ОЧЕРЕДЬ ИДЕЙ (по убыванию ценности)
+1. Дочитать замер PLAY-KEYS для 0021+0023+0024 (см. выше).
+2. Leila 0007 (651 строк: sweeps каждые 15с, page-file headroom), 0002 (descriptor-slot gating), 0026-0028 (AVX2 word-runs), 0014 (pipeline preload), 0011 (HDR clamp — чинит чёрное солнце, VISUAL FIX).
+3. Глобально: мердж draw-вызовов в нашем слое (8.7k draws/кадр — большой проект).
