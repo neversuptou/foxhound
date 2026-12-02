@@ -89,6 +89,10 @@
 - ПРАВИЛО: холодный прогон нового exe = 4 fps мусор (компиляция); мерить ТОЛЬКО 2-й тёплый прогон.
 - Не забыть: VICTORY_PLACED_WAIT (Narrow/Refuse/Off) — Narrow дефолт.
 
+## 40dc11b ПОРТ ПРОВЕРЕН (2026-12-02): copies 17-19 мс/73 МБ → 12.5 мс/68.6 МБ
+- VICTORY_JOIN_COPIES=1 теперь склеивает соседние копии МЕЖДУ списками тоже. Медиана 13.9 @5239 draws (маршрут плотнее предыдущего), <9 fps только 6%.
+- Текущий victory.exe = лучший билд: все порты (9e0ed15 + 40dc11b + RO_SKIP + всё прежнее).
+
 ## ОЧЕРЕДЬ ИДЕЙ (по убыванию ценности)
 1. **Текущий билд (поверх `v-20fps-smooth` / `backup-20fps-smooth\`):**
    - База `v-20fps-smooth`: фикс чанкинга `wide_chunks` (0030) + Leila 0007 + батчинг `card.dirty` в `Shadow::take()` + отложенная уборка `card_done`/`own.landed`/`release_tables` после `Late::Signal` + убран лишний `title_memory_reading()` и аллокация буфера из `texback::land()`.
