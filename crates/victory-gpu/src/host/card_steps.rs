@@ -452,8 +452,8 @@ fn plan(does: &[Does], stage: u32, by_order: bool, behind: &mut Option<(usize, u
         Does::Fill { to: false, .. } => Err("a fill of memory the card cannot be given the bytes of"),
         _ => Ok(()),
     };
-    let has_copy = does.iter().any(|d| matches!(d, Does::Copy { .. }));
-    let has_placed = does.iter().any(|d| matches!(d, Does::Placed { .. }));
+    let mut has_copy = false;
+    let mut has_placed = false;
     let mut taken = vec![false; does.len()];
     let (mut read, mut written) = (Vec::new(), Vec::new());
     let mut more = Vec::new();
@@ -461,7 +461,14 @@ fn plan(does: &[Does], stage: u32, by_order: bool, behind: &mut Option<(usize, u
         match *d {
             Does::Run => return Err("a step of ours runs"),
             Does::Read { asked: true, .. } => return Err("a texture reads it"),
-            Does::Copy { asked: true, .. } | Does::Fill { asked: true, .. } => more.push(i),
+            Does::Copy { asked, .. } => {
+                has_copy = true;
+                if asked {
+                    more.push(i);
+                }
+            }
+            Does::Fill { asked: true, .. } => more.push(i),
+            Does::Placed { .. } => has_placed = true,
             _ => {}
         }
     }
@@ -617,27 +624,70 @@ fn elsewhere(does: &[Does], shadow: usize, from: usize, to: usize) -> bool {
     })
 }
 
-/// The host copy that holds `[from, to)` on the card once what `writers`
-/// write is there: the one they all write it through, or without any the
-/// one shaders would be given.
-fn holder(writers: &[Writer], from: usize, to: usize) -> Result<Arc<Shadow>, &'static str> {
-    let mut found: Option<&Arc<Shadow>> = None;
-    for w in writers.iter().filter(|w| meet((w.from, w.to), (from, to))) {
-        match (&w.shadow, found) {
-            (None, _) => return Err("a read-back or a value behind a flight is written there"),
-            (Some(s), Some(f)) if !Arc::ptr_eq(s, f) => return Err("flights write it through two host copies"),
-            (Some(s), _) => found = Some(s),
+/// Sorted + prefix-max index over `writers` for O(log N) overlap queries in
+/// [`holder_indexed`], plus a small unsorted tail for copies added mid-loop.
+struct WriterIndex {
+    sorted: Vec<Writer>,
+    prefix_max_to: Vec<usize>,
+    extra: Vec<Writer>,
+}
+
+impl WriterIndex {
+    fn new(mut writers: Vec<Writer>) -> Self {
+        writers.sort_unstable_by_key(|w| w.from);
+        let mut prefix_max_to = Vec::with_capacity(writers.len());
+        let mut max_to = 0usize;
+        for w in &writers {
+            max_to = max_to.max(w.to);
+            prefix_max_to.push(max_to);
+        }
+        Self {
+            sorted: writers,
+            prefix_max_to,
+            extra: Vec::new(),
         }
     }
-    let shadow = match found {
-        Some(s) => s.clone(),
-        None => crate::shadow::find(from as u64, (to - from) as u64).ok_or("no host copy of it")?,
-    };
-    let (start, len) = shadow.span();
-    if shadow.in_place() || (from as u64) < start || to as u64 > start + len {
-        return Err("no host copy holds all of it");
+
+    fn push(&mut self, w: Writer) {
+        self.extra.push(w);
     }
-    Ok(shadow)
+
+    /// The host copy that holds `[from, to)` on the card once what `self`
+    /// writes is there: the one they all write it through, or without any the
+    /// one shaders would be given.
+    fn holder(&self, from: usize, to: usize) -> Result<Arc<Shadow>, &'static str> {
+        let mut found: Option<&Arc<Shadow>> = None;
+        let hi = self.sorted.partition_point(|w| w.from < to);
+        for i in (0..hi).rev() {
+            if self.prefix_max_to[i] <= from {
+                break;
+            }
+            let w = &self.sorted[i];
+            if w.to > from {
+                match (&w.shadow, found) {
+                    (None, _) => return Err("a read-back or a value behind a flight is written there"),
+                    (Some(s), Some(f)) if !Arc::ptr_eq(s, f) => return Err("flights write it through two host copies"),
+                    (Some(s), _) => found = Some(s),
+                }
+            }
+        }
+        for w in self.extra.iter().filter(|w| meet((w.from, w.to), (from, to))) {
+            match (&w.shadow, found) {
+                (None, _) => return Err("a read-back or a value behind a flight is written there"),
+                (Some(s), Some(f)) if !Arc::ptr_eq(s, f) => return Err("flights write it through two host copies"),
+                (Some(s), _) => found = Some(s),
+            }
+        }
+        let shadow = match found {
+            Some(s) => s.clone(),
+            None => crate::shadow::find(from as u64, (to - from) as u64).ok_or("no host copy of it")?,
+        };
+        let (start, len) = shadow.span();
+        if shadow.in_place() || (from as u64) < start || to as u64 > start + len {
+            return Err("no host copy holds all of it");
+        }
+        Ok(shadow)
+    }
 }
 
 /// What the steps of `runs` do, and which step each is (its list by address,
@@ -656,11 +706,12 @@ fn does_and_fills(
     runs: &[&HostList],
     fills: bool,
 ) -> (Vec<Does>, Vec<(usize, usize)>, Vec<Option<FillTo>>) {
-    let mut does = Vec::new();
-    let mut dests = Vec::new();
+    let cap: usize = runs.iter().map(|list| list.deferred().copies.len()).sum();
+    let mut does = Vec::with_capacity(cap);
+    let mut dests = if fills { Vec::with_capacity(cap) } else { Vec::new() };
     // Which step each is. One list's lock at a time: a submission may
     // name a list twice.
-    let mut steps = Vec::new();
+    let mut steps = Vec::with_capacity(cap);
     for list in runs {
         for (i, step) in list.deferred().copies.iter().enumerate() {
             does.push(match step {
@@ -871,6 +922,62 @@ pub(super) struct Taken {
     slots: Option<Slots>,
 }
 
+/// Deferred D3D12 command recording for `Own::list` when `later == true`
+/// (`VICTORY_SUBMIT_SPLIT=1` + `VICTORY_OFF_LINE=1`): moves the ~2,000-3,700
+/// `CopyBufferRegion` COM calls and `Close()` off the critical submitting
+/// thread onto the sending thread right before `ExecuteCommandLists`.
+struct DeferredRecord {
+    list: ID3D12GraphicsCommandList,
+    read_spans: Vec<Span>,
+    read_from: Vec<Arc<Shadow>>,
+    writes: Vec<(u32, ID3D12Resource, u64, u64, u64)>,
+    levels: u32,
+    closed: bool,
+}
+
+// SAFETY: D3D12 command list and resources are free-threaded; recorded once by
+// the sending thread before `ExecuteCommandLists`.
+unsafe impl Send for DeferredRecord {}
+
+impl DeferredRecord {
+    fn record(mut self, between: &ID3D12Resource) {
+        for level in 0..=self.levels {
+            let reads: Vec<(&ID3D12Resource, u64, u64, u64)> = self
+                .read_spans
+                .iter()
+                .filter(|s| s.level == level)
+                .map(|s| {
+                    let from = &self.read_from[s.first];
+                    (&from.buffer, from.offset(s.src as u64), s.at, s.len as u64)
+                })
+                .collect();
+            let writes: Vec<(&ID3D12Resource, u64, u64, u64)> = self
+                .writes
+                .iter()
+                .filter(|w| w.0 == level)
+                .map(|w| (&w.1, w.2, w.3, w.4))
+                .collect();
+            record(level == 0, &self.list, between, &reads, &writes);
+        }
+        // SAFETY: open command list; closed before `ExecuteCommandLists`.
+        unsafe {
+            let _ = self.list.Close();
+        }
+        self.closed = true;
+    }
+}
+
+impl Drop for DeferredRecord {
+    fn drop(&mut self) {
+        if !self.closed {
+            // SAFETY: ensure an aborted list is closed before reuse.
+            unsafe {
+                let _ = self.list.Close();
+            }
+        }
+    }
+}
+
 /// The descriptor slots a submission's steps on the card fill: each is
 /// made a view of the bytes the list copies into the buffer between
 /// ([`Own`]) for them (heap, index, address, bytes).
@@ -878,6 +985,7 @@ pub(super) struct Slots {
     ops: Vec<(usize, u32, u64, u32)>,
     between: ID3D12Resource,
     parts: usize,
+    record: Option<DeferredRecord>,
 }
 
 // SAFETY: D3D12 objects are free-threaded; the slots are written by one
@@ -893,7 +1001,10 @@ impl Slots {
     /// street, two descriptors each: on several threads, a slot always on
     /// the same one, in the steps' order.)
     pub(super) fn write(self) {
-        let Slots { ops, between, parts } = self;
+        let Slots { ops, between, parts, record } = self;
+        if let Some(deferred) = record {
+            deferred.record(&between);
+        }
         crate::land::each_view(true, parts, &|part| {
             for &(heap, index, gpu, len) in &ops {
                 if index as usize / 4 % parts == part {
@@ -988,7 +1099,7 @@ impl Host {
             return Ok(None);
         }
         spent.next("steps on the card: what holds their bytes");
-        let mut writers = {
+        let mut writers = WriterIndex::new({
             let line = line();
             let mut all = writers(&line.line);
             all.extend(line.landing.iter().map(|w| Writer {
@@ -996,20 +1107,20 @@ impl Host {
                 ..*w
             }));
             all
-        };
+        });
         let mut ops: Vec<Op> = Vec::with_capacity(chosen.len());
         // The places read (host copy, address, bytes, level), by their number
         // in `read_at`: where in the buffer between their bytes are is laid
         // out once all are known ([`lay_out`]), and `Op::at` holds the number
         // until then.
         let mut places: HashMap<(usize, usize, usize, u32), usize> = HashMap::with_capacity_and_hasher(chosen.len(), Default::default());
-        let mut read_at: Vec<Place> = Vec::new();
+        let mut read_at: Vec<Place> = Vec::with_capacity(chosen.len());
         // The host copy each of `read_at` reads.
-        let mut read_from: Vec<Arc<Shadow>> = Vec::new();
+        let mut read_from: Vec<Arc<Shadow>> = Vec::with_capacity(chosen.len());
         // Some 2,800 fills a frame, of a few hundred places: what holds each
         // is looked for once, as long as no copy is added to the writers.
         let mut held: HashMap<(usize, usize), Arc<Shadow>> = HashMap::with_capacity_and_hasher(chosen.len(), Default::default());
-        let mut room: HashMap<usize, ()> = HashMap::default();
+        let mut room: HashMap<usize, ()> = HashMap::with_capacity_and_hasher((chosen.len() / 4).max(64), Default::default());
         for &(i, level) in &chosen {
             let Some(((src, _), (dst, _))) = reads_writes(&does[i]) else {
                 continue;
@@ -1023,7 +1134,7 @@ impl Host {
             let from = match held.get(&(src, len)) {
                 Some(from) => from.clone(),
                 None => {
-                    let from = holder(&writers, src, src + len)?;
+                    let from = writers.holder(src, src + len)?;
                     held.insert((src, len), from.clone());
                     from
                 }
@@ -1044,7 +1155,7 @@ impl Host {
             let at = number as u64;
             let to = match does[i] {
                 Does::Copy { .. } => {
-                    let to = holder(&writers, dst, dst + len)?;
+                    let to = writers.holder(dst, dst + len)?;
                     if elsewhere(&does, Arc::as_ptr(&to) as usize, dst, dst + len) {
                         return Err("another host copy of what it writes is read");
                     }
@@ -1124,47 +1235,58 @@ impl Host {
         #[cfg(feature = "diagnostics")]
         own.list.note_op(|| format!("{} copies of title memory done on the card, {end} bytes (VICTORY_CARD_STEPS)", ops.len()));
         let levels = ops.iter().map(|op| op.level).max().unwrap_or(0);
-        for level in 0..=levels {
-            // One copy for each span of places of this level.
-            let reads: Vec<(&ID3D12Resource, u64, u64, u64)> = read_spans
-                .iter()
-                .filter(|s| s.level == level)
-                .map(|s| {
-                    let from = &read_from[s.first];
-                    (&from.buffer, from.offset(s.src as u64), s.at, s.len as u64)
-                })
-                .collect();
-            let mut writes = Vec::new();
-            for op in ops.iter().filter(|op| op.level == level) {
-                let len = op.len as u64;
-                match &op.to {
-                    To::Copy(to, dst) => writes.push((&to.buffer, to.offset(*dst as u64), op.at, len)),
-                    To::Buffer(buffer) => writes.push((buffer, 0, op.at, len)),
-                    To::Slot(..) => {}
-                }
-            }
-            record(level == 0, &own.list.list, &own.between, &reads, &writes);
-        }
-        own.list.close();
         // SAFETY: a live buffer.
         let gpu = unsafe { own.between.GetGPUVirtualAddress() };
-        spent.next("steps on the card: the slots");
         let parts = if ops.len() < 256 { 1 } else { 4 };
-        // With `later` (`VICTORY_OFF_LINE`): kept for the thread that sends
-        // the submission ([`Slots::write`]); else written here, as always.
+        // With `later` (`VICTORY_OFF_LINE`): defer both D3D12 CopyBufferRegion
+        // recording + `Close()` and slot writes to the sending thread.
         let slots = if later {
+            let mut deferred_writes = Vec::new();
+            let mut slot_ops = Vec::with_capacity(ops.len());
+            for op in &ops {
+                match &op.to {
+                    To::Copy(to, dst) => deferred_writes.push((op.level, to.buffer.clone(), to.offset(*dst as u64), op.at, op.len as u64)),
+                    To::Buffer(buffer) => deferred_writes.push((op.level, buffer.clone(), 0, op.at, op.len as u64)),
+                    To::Slot(heap, index) => slot_ops.push((*heap, *index, gpu + op.at, op.len as u32)),
+                }
+            }
             Some(Slots {
-                ops: ops
-                    .iter()
-                    .filter_map(|op| match op.to {
-                        To::Slot(heap, index) => Some((heap, index, gpu + op.at, op.len as u32)),
-                        _ => None,
-                    })
-                    .collect(),
+                ops: slot_ops,
                 between: own.between.clone(),
                 parts,
+                record: Some(DeferredRecord {
+                    list: own.list.list.clone(),
+                    read_spans,
+                    read_from,
+                    writes: deferred_writes,
+                    levels,
+                    closed: false,
+                }),
             })
         } else {
+            for level in 0..=levels {
+                // One copy for each span of places of this level.
+                let reads: Vec<(&ID3D12Resource, u64, u64, u64)> = read_spans
+                    .iter()
+                    .filter(|s| s.level == level)
+                    .map(|s| {
+                        let from = &read_from[s.first];
+                        (&from.buffer, from.offset(s.src as u64), s.at, s.len as u64)
+                    })
+                    .collect();
+                let mut writes = Vec::new();
+                for op in ops.iter().filter(|op| op.level == level) {
+                    let len = op.len as u64;
+                    match &op.to {
+                        To::Copy(to, dst) => writes.push((&to.buffer, to.offset(*dst as u64), op.at, len)),
+                        To::Buffer(buffer) => writes.push((buffer, 0, op.at, len)),
+                        To::Slot(..) => {}
+                    }
+                }
+                record(level == 0, &own.list.list, &own.between, &reads, &writes);
+            }
+            own.list.close();
+            spent.next("steps on the card: the slots");
             // (11,000 slots a frame in a street, two descriptors each: on
             // several threads, a slot always on the same one, in the steps'
             // order.)
@@ -1647,8 +1769,8 @@ mod tests {
     /// before it lands.
     #[test]
     fn what_no_host_copy_holds_is_refused() {
-        let writers = [Writer { shadow: None, from: 100, to: 108, copy: false }];
-        assert!(holder(&writers, 104, 120).is_err());
+        let writers = vec![Writer { shadow: None, from: 100, to: 108, copy: false }];
+        assert!(WriterIndex::new(writers).holder(104, 120).is_err());
     }
 
     /// Reads are all before writes, between two buffers and within one, and
