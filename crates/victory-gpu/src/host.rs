@@ -4922,10 +4922,12 @@ mod late_tests {
 ///
 /// Joined, the same bytes move: [`continues`] joins only copies whose
 /// ranges, taken together, do not overlap, and nothing is recorded between
-/// two steps that follow each other. What differs: a page that is not
-/// mapped now fails the joined copy as a whole (it then goes page by page,
-/// zeros for what cannot be read, as a single copy does), where before
-/// only the copy that held it did.
+/// two steps that follow each other. At submission adjacent copies also join
+/// across lists ([`Batch::join_copy`]), but a list with prelude uploads has
+/// the pending one made before its uploads read title memory. What differs:
+/// a page that is not mapped now fails the joined copy as a whole (it then
+/// goes page by page, zeros for what cannot be read, as a single copy does),
+/// where before only the copy that held it did.
 fn join_copies() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| std::env::var_os("VICTORY_JOIN_COPIES").is_some_and(|v| v == "1"))
@@ -4934,6 +4936,8 @@ fn join_copies() -> bool {
 /// Since the last frame-rate line: title buffer copies recorded, and those
 /// that continue the one before ([`join_copies`]).
 static COPIES_JOINED: [std::sync::atomic::AtomicU64; 2] = [const { std::sync::atomic::AtomicU64::new(0) }; 2];
+/// Copies made one with the pending copy of an earlier list at submission ([`Batch::join_copy`]).
+static COPIES_JOINED_ACROSS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 /// Whether the copy `next` (destination, source, bytes) goes on exactly
 /// where `last` ended, source and destination both, and the two as one do
@@ -7342,7 +7346,13 @@ impl Host {
         }
         stage.next("submit: the lists' steps");
         for list in runs {
+            batch.list_number += 1;
             list.run_deferred(&mut batch, &air, |i| own.as_ref().is_some_and(|own| own.takes(list, i)));
+            // Its uploads read title memory: the pending copy is made first (a copy of a later
+            // list may not join it then).
+            if list.has_prelude_uploads.load(Ordering::Relaxed) {
+                batch.flush_copy();
+            }
             firsts.push(lists.len());
             // (None unless `VICTORY_PRELUDE_UPLOADS=1`.)
             let uploads = list.prelude_uploads(&mut batch);
@@ -9404,34 +9414,37 @@ impl HostList {
         #[cfg(feature = "diagnostics")]
         let (mut copies, mut refreshes, mut refreshed) = (0u64, 0u64, 0u64);
         for (i, step) in self.deferred().copies.iter().enumerate() {
-            if matches!(step, Step::Copy(..) | Step::Fill(..)) && taken(i) {
+            // A copy waits in the batch for the next step (`VICTORY_JOIN_COPIES=1`: the next copy,
+            // of this list or a later one, that continues it joins it); any other step makes it
+            // first ([`Batch::flush_copy`]).
+            if let &Step::Copy(dst, src, len) = step {
+                if taken(i) {
+                    batch.flush_copy();
+                    continue;
+                }
+                #[cfg(feature = "diagnostics")]
+                {
+                    copies += 1;
+                }
+                bytes += len as u64;
+                if join_copies() && batch.join_copy((dst, src, len)) {
+                    continue;
+                }
+                batch.flush_copy();
+                batch.fill();
+                batch.title_written();
+                batch.copy = Some(((dst, src, len), batch.list_number));
+                if !join_copies() {
+                    batch.flush_copy();
+                }
+                continue;
+            }
+            batch.flush_copy();
+            if matches!(step, Step::Fill(..)) && taken(i) {
                 continue;
             }
             let (started, copied) = match step {
-                &Step::Copy(dst, src, len) => {
-                    let started = std::time::Instant::now();
-                    #[cfg(feature = "diagnostics")]
-                    {
-                        copies += 1;
-                    }
-                    batch.fill();
-                    batch.title_written();
-                    // Into a heap's records: the rounds asked for earlier
-                    // did not see it (`crate::heap_marks`).
-                    if crate::heap_marks::on() && crate::descriptor::in_shader_heap(dst, len) {
-                        crate::heap_marks::prep_wrote();
-                    }
-                    crate::port::copied(dst, src, len);
-                    copy_mapped(dst as *mut u8, src as *const u8, len, true);
-                    // With the submission's one asking: the journal learns it.
-                    crate::watch::wrote(dst, len);
-                    // What the card holds there may be another value although
-                    // ours did not change.
-                    if send::own() {
-                        crate::shadow::send_copied(dst, len);
-                    }
-                    (started, len)
-                }
+                Step::Copy(..) => unreachable!("handled above"),
                 &Step::Fill(dst, src, len, _) => {
                     #[cfg(feature = "diagnostics")]
                     {
@@ -9918,6 +9931,11 @@ struct Batch {
     placed: Vec<(std::sync::Arc<crate::shadow::Shadow>, usize, Vec<u8>)>,
     /// Fills not done yet (destination, source, bytes): [`wide_fills`].
     fills: Vec<(usize, usize, usize)>,
+    /// One copy (destination, source, bytes) waiting for the next step, with the number of the
+    /// list it began in ([`Batch::join_copy`], [`Batch::flush_copy`]).
+    copy: Option<((usize, usize, usize), u64)>,
+    /// The submission's list being run, counted from 1.
+    list_number: u64,
     /// Copies (by address) brought up to date ahead of the steps, and the
     /// range (from, to) ([`Batch::refresh_ahead`]).
     ahead: ByCopy<(usize, usize)>,
@@ -10164,6 +10182,8 @@ impl Batch {
 
     /// Emptied (the room kept) for the thread's next submission.
     fn give_back(mut self) {
+        self.flush_copy();
+        self.list_number = 0;
         self.refreshes.clear();
         self.index.clear();
         self.textures.clear();
@@ -10499,8 +10519,48 @@ impl Batch {
         SPLIT[9].fetch_add(ns, Ordering::Relaxed);
     }
 
+    /// Joins `next` to the pending copy when it continues it ([`continues`]); a copy of a later
+    /// list counted so (`COPIES_JOINED_ACROSS`).
+    fn join_copy(&mut self, next: (usize, usize, usize)) -> bool {
+        let Some((last, began)) = self.copy.as_mut() else {
+            return false;
+        };
+        if !continues(*last, next) {
+            return false;
+        }
+        last.2 += next.2;
+        if *began != self.list_number {
+            COPIES_JOINED_ACROSS.fetch_add(1, Ordering::Relaxed);
+        }
+        true
+    }
+
+    /// Makes the pending copy, with what a copy step did, once for its whole range.
+    fn flush_copy(&mut self) {
+        let Some(((dst, src, len), _)) = self.copy.take() else {
+            return;
+        };
+        let started = std::time::Instant::now();
+        // Into a heap's records: the rounds asked for earlier did not see it (`crate::heap_marks`).
+        if crate::heap_marks::on() && crate::descriptor::in_shader_heap(dst, len) {
+            crate::heap_marks::prep_wrote();
+        }
+        crate::port::copied(dst, src, len);
+        copy_mapped(dst as *mut u8, src as *const u8, len, true);
+        // With the submission's one asking: the journal learns it.
+        crate::watch::wrote(dst, len);
+        // What the card holds there may be another value although ours did not change.
+        if send::own() {
+            crate::shadow::send_copied(dst, len);
+        }
+        let took = started.elapsed();
+        PREPARING[0].fetch_add(took.as_micros() as u64, Ordering::Relaxed);
+        SPLIT[7].fetch_add(took.as_nanos() as u64, Ordering::Relaxed);
+    }
+
     /// The fills noted are done.
     fn fill(&mut self) {
+        self.flush_copy();
         // Below this many the threads cost more than they save.
         const FEW: usize = 96;
         const PART: usize = 64;
@@ -11428,10 +11488,11 @@ impl Meter {
         }
         {
             let [copies, joined] = [0, 1].map(|i| COPIES_JOINED[i].swap(0, Ordering::Relaxed) as f64 / frames);
+            let across = COPIES_JOINED_ACROSS.swap(0, Ordering::Relaxed) as f64 / frames;
             if copies > 0.0 {
                 tracing::info!(
                     "title buffer copies recorded per frame: {copies:.0}, of them {joined:.0} continue the one before \
-                     (VICTORY_JOIN_COPIES=1 makes those one copy with it: now {})",
+                     (VICTORY_JOIN_COPIES=1 makes those one copy with it: now {}); joined with an earlier list's: {across:.0}",
                     if join_copies() { "on" } else { "off" }
                 );
             }
@@ -13895,4 +13956,5 @@ fn held_within(
     }
     false
 }
+
 
