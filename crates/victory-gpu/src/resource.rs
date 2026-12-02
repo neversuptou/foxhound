@@ -2125,11 +2125,12 @@ fn targets_seen(last: u64, since: u64, targets: u64, now: u64) -> (u64, u64) {
 }
 
 /// What [`targets_room_kept`] keeps of `most`: what the targets do not
-/// hold yet, or nothing once they hold half of it or more and have not
-/// grown for `settle` ms (`still_ms`; `settle` 0: always kept).
+/// hold yet, or nothing once they hold enough of it (`(most / 4).min(1 GiB)`)
+/// and have not grown for `settle` ms (`still_ms`; `settle` 0: always kept).
 #[cfg(any(windows, test))]
 fn targets_kept(most: u64, targets: u64, still_ms: u64, settle: u64) -> u64 {
-    if settle > 0 && targets >= most / 2 && still_ms >= settle {
+    let world_floor = (most / 4).min(1024 << 20);
+    if settle > 0 && targets >= world_floor && still_ms >= settle {
         0
     } else {
         most.saturating_sub(targets)
@@ -5587,7 +5588,9 @@ float4 lit() : SV_Target { return 1.0; }
         const MIB: u64 = 1 << 20;
         let most = 3072 * MIB;
         // Before the world: kept, however long.
-        assert_eq!(targets_kept(most, 652 * MIB, 60_000, 20_000), 2420 * MIB);
+        assert_eq!(targets_kept(most, 652 * MIB, 300_000, 20_000), 2420 * MIB);
+        // On 8 GB GPUs / Series S / DLSS, world targets settle around 1,185-1,450 MB.
+        assert_eq!(targets_kept(most, 1185 * MIB, 25_000, 20_000), 0);
         // The world's first frames: still growing.
         assert_eq!(targets_kept(most, 2083 * MIB, 5_000, 20_000), 989 * MIB);
         // Settled: nothing kept.
@@ -5604,10 +5607,10 @@ float4 lit() : SV_Target { return 1.0; }
         assert_eq!((last, since), (1000 * MIB, 1_000));
         assert_eq!(targets_seen(last, since, 2400 * MIB, 30_000), (2400 * MIB, 30_000));
 
-        // Series S (1,536 MB): its targets settle at 1,325 MB and the room is
-        // given up; with 3,072 it was kept for good.
+        // Series S (1,536 MB) and 8 GB GPUs (3,072 MB): targets settle at 1,325 MB
+        // and the room is given up under both budgets.
         assert_eq!(targets_kept(1536 * MIB, 1325 * MIB, 20_000, 20_000), 0);
-        assert_eq!(targets_kept(most, 1325 * MIB, 600_000, 20_000), 1747 * MIB);
+        assert_eq!(targets_kept(most, 1325 * MIB, 600_000, 20_000), 0);
     }
 
     /// A placed texture viewed from a later level has a host copy of that
