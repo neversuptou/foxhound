@@ -244,8 +244,9 @@ pub(crate) fn land(back: &Back) {
         }
         // SAFETY: mapped above.
         unsafe { back.buffer.Unmap(0, None) };
-        // Hold the remap lock + ticket guard only for the final validity check and write.
-        let _mapping = crate::watch::title_memory_reading();
+        // `title_memory_unmapping` calls `texback::remapped` (which locks `TICKETS`)
+        // before unmapping, and `copy_mapped` is kernel-safe, so `TICKETS` alone
+        // serializes against invalidation without blocking on unrelated memory remaps.
         let _ticket_guard = TICKETS.lock().unwrap_or_else(|e| e.into_inner());
         if !back.ticket.valid.load(Ordering::Acquire) {
             let skipped = STALE.fetch_add(1, Ordering::Relaxed) + 1;
