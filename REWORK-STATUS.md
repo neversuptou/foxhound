@@ -45,12 +45,12 @@
 - Вывод: шейдер-патчи Leila исчерпаны. Из их набора остались непортированными 0002/0004/0007/0011/0014/0022/0026-0028 (CPU/VRAM/качество).
 
 ## ОЧЕРЕДЬ ИДЕЙ (по убыванию ценности)
-1. **Текущая лучшая база (`2517e99` + обновлённый `PLAY.cmd`):**
-   - Бэкап предыдущего стабильного чекпоинта: git-тег `v-17.3fps-stable` (`da2cec8`) + папка `C:\gta6\GTA6.Xbox.v1.0.2.1-CYBERLEEK\backup-17.3fps\`.
-   - В коде: фикс чанкинга `wide_chunks` в 0030 + Leila 0007 (`sweep_every_ms` 15с + `commit_growth`) + батчинг лока `card.dirty` в `Shadow::take()` (`2517e99`).
-   - В `PLAY.cmd`: `VICTORY_SUBMIT_SPLIT=1`, `VICTORY_OFF_LINE=1`, `VICTORY_TEXTURE_NO_WAIT=1`, `VICTORY_FAULT_UNLOCKED=1`, `VICTORY_TEXTURE_STAGE_MS=8`, `VICTORY_TEXSPK_PASS_MS=4`, `VICTORY_WIDE_THREADS=5`, `VICTORY_LAND_THREADS=4`, `VICTORY_COMPARE_BACKOFF_AFTER=6`, `VICTORY_COMPARE_BACKOFF_EVERY=3`.
+1. **Текущая лучшая база (`7e71401` + `PLAY.cmd`, тег `v-20fps-smooth`, бэкап `backup-20fps-smooth\`):**
+   - В коде: фикс чанкинга `wide_chunks` (0030) + Leila 0007 (`sweep_every_ms` 15с + `commit_growth`) + батчинг `card.dirty` в `Shadow::take()` (`2517e99`) + отложенная уборка `card_done`/`own.landed`/`release_tables` после `Late::Signal` (`6391602`) + убран лишний `title_memory_reading()` и аллокация буфера из `texback::land()` (`6d7c7db`, `7e71401`).
+   - В `PLAY.cmd`: `VICTORY_SUBMIT_SPLIT=1`, `VICTORY_OFF_LINE=1`, `VICTORY_TEXTURE_NO_WAIT=1`, `VICTORY_FAULT_UNLOCKED=1`, `VICTORY_TEXTURE_STAGE_MS=8`, `VICTORY_TEXSPK_PASS_MS=4`, `VICTORY_WIDE_THREADS=5`, `VICTORY_LAND_THREADS=4`, `VICTORY_CARD_STEPS_JOIN=16384`, `VICTORY_COMPARE_BACKOFF_AFTER=4`, `VICTORY_COMPARE_BACKOFF_EVERY=4`.
    - **Результаты:**
-     - Обычные зоны (~5.2–6.0k draws): **17.3–18.9 fps** (макс **19.4**), `Max Tex` **6.3–6.7 мс**, `waiting for title memory`: **0.0 мс**.
-     - Плотные зоны (~9 000 draws): **14.6–15.8 fps** (было 10.4–12.2 утром), `Cpy` упал до **10.1–12.8 мс**, `landing` `8.14→6.19 мс`, мерцаний с `6/3` нет.
-   - **Отвергнуто:** `VICTORY_PLACED_ORDER/READS`, `VICTORY_ASK_FIRST`, `Leila 0022` (сдвинул 8 ГБ VRAM к свопу), `COMPARE_BACKOFF 4/4`.
-2. Следующие кандидаты: Leila 0014 (быстрый preload пайплайнов), Leila 0011 (HDR clamp — чинит чёрное солнце, VISUAL FIX), либо дальнейший разбор GPU-стороны (5–11k draws/кадр).
+     - `read-backs and lists`: пики `36.8–68.4 мс` → медиана **`5.25 мс`**, p95 **`7.46 мс`**, макс **`13.6 мс`** (провалы до 7–8 fps исчезли полностью!).
+     - Обычные зоны (4.7–5.6k draws): **`18.7–20.3 fps`** (`49.2–53.5 мс`).
+     - Плотные зоны (7.5–9.2k draws): **`12.5–16.0 fps`** (ни одного провала ниже 12.5), `preparing` `43–45 мс`, `Max Tex` `< 4.3 мс`.
+   - **Отвергнуто:** `VICTORY_PLACED_ORDER/READS`, `VICTORY_ASK_FIRST`, `Leila 0022` (сдвинул 8 ГБ VRAM к свопу).
+2. Следующие кандидаты: Leila 0014 (быстрый preload пайплайнов), Leila 0011 (HDR clamp — чинит чёрное солнце, VISUAL FIX), либо дальнейшая работа по GPU (5–11k draws/кадр).
