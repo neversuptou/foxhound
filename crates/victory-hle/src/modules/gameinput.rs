@@ -176,25 +176,38 @@ pub(crate) struct Controls {
     pub(crate) mouse: bool,
     /// Mouse counts a second that push the stick all the way, at 1.0: 1200.
     sensitivity: f32,
+    /// Optional separate sensitivity while aiming (left trigger held > 0.25).
+    ads_sensitivity: Option<f32>,
     invert_y: bool,
     /// The least deflection the stick is given when the mouse moves at all:
     /// a title ignores small ones (its own dead zone).
     deadzone: f32,
+    /// Response curve exponent (`push.powf(curve)`, default 0.85).
+    curve: f32,
 }
 
 impl Default for Controls {
     fn default() -> Self {
-        Controls { keys: FUNCTIONS.map(|(_, _, keys)| keys), mouse: true, sensitivity: 1.0, invert_y: false, deadzone: 0.2 }
+        Controls {
+            keys: FUNCTIONS.map(|(_, _, keys)| keys),
+            mouse: true,
+            sensitivity: 1.0,
+            ads_sensitivity: None,
+            invert_y: false,
+            deadzone: 0.2,
+            curve: 0.85,
+        }
     }
 }
 
 impl Controls {
     /// Lines `<function> <key> [<key>]` (keys in hex), and `mouse 0|1`,
-    /// `sensitivity <x>`, `invert_y 0|1`, `deadzone <x>`. What is not
-    /// there keeps its default.
+    /// `sensitivity <x>`, `ads_sensitivity <x>`, `invert_y 0|1`,
+    /// `deadzone <x>`, `curve <x>`. What is not there keeps its default.
     fn parse(text: &str) -> Controls {
         let mut c = Controls::default();
         for line in text.lines() {
+            let line = line.split('#').next().unwrap_or("");
             let mut words = line.split_whitespace();
             let Some(name) = words.next() else { continue };
             let number = |w: Option<&str>| w.and_then(|v| v.parse::<f32>().ok()).filter(|v| v.is_finite());
@@ -202,7 +215,9 @@ impl Controls {
                 "mouse" => c.mouse = words.next() != Some("0"),
                 "invert_y" => c.invert_y = words.next() == Some("1"),
                 "sensitivity" => c.sensitivity = number(words.next()).map_or(c.sensitivity, |v| v.clamp(0.05, 20.0)),
+                "ads_sensitivity" => c.ads_sensitivity = number(words.next()).map(|v| v.clamp(0.05, 20.0)),
                 "deadzone" => c.deadzone = number(words.next()).map_or(c.deadzone, |v| v.clamp(0.0, 0.9)),
+                "curve" => c.curve = number(words.next()).map_or(c.curve, |v| v.clamp(0.3, 2.0)),
                 _ => {
                     if let Some(i) = FUNCTIONS.iter().position(|(n, ..)| *n == name) {
                         let mut keys = [0u8; 2];
@@ -229,8 +244,10 @@ pub(crate) fn controls() -> Controls {
         keys: [[0; 2]; 24],
         mouse: true,
         sensitivity: 1.0,
+        ads_sensitivity: None,
         invert_y: false,
         deadzone: 0.2,
+        curve: 0.85,
     } });
     let mut read = lock(&READ);
     if read.looked.is_none_or(|t| t.elapsed() >= Duration::from_millis(500)) {
@@ -270,18 +287,86 @@ pub(crate) fn mouse_moved(dx: i32, dy: i32) {
     MOUSE_MOVED[1].fetch_add(dy, Ordering::Relaxed);
 }
 
-/// Mouse velocity (counts a second, smoothed over about 25 ms) to a stick:
-/// at least `deadzone` when it moves at all, all the way at 1200 counts a
-/// second times `sensitivity`.
-fn mouse_stick(vx: f32, vy: f32, c: &Controls) -> (f32, f32) {
+/// Mouse velocity (counts a second) to a stick: at least `deadzone` when it
+/// moves at all, all the way at 1200 counts a second times `sensitivity`
+/// (or `ads_sensitivity` while aiming), shaped by `curve`.
+fn mouse_stick_for(vx: f32, vy: f32, c: &Controls, ads: bool) -> (f32, f32) {
+    let sens = if ads { c.ads_sensitivity.unwrap_or(c.sensitivity) } else { c.sensitivity };
     let speed = vx.hypot(vy);
-    let push = speed * c.sensitivity / 1200.0;
-    if push < 0.01 {
+    let push = speed * sens / 1200.0;
+    if push < 0.005 {
         return (0.0, 0.0);
     }
-    let m = c.deadzone + (1.0 - c.deadzone) * push.min(1.0);
+    let shaped = push.min(1.0).powf(c.curve);
+    let m = c.deadzone + (1.0 - c.deadzone) * shaped;
     let flip = if c.invert_y { 1.0 } else { -1.0 };
     (m * vx / speed, flip * m * vy / speed)
+}
+
+#[cfg(test)]
+fn mouse_stick(vx: f32, vy: f32, c: &Controls) -> (f32, f32) {
+    mouse_stick_for(vx, vy, c, false)
+}
+
+/// Frame-synchronized mouse-to-right-stick integrator.
+/// Drains raw `WM_INPUT` counts once per game frame (`current_reading`)
+/// instead of letting the 8 ms poll thread decay short flicks between frames,
+/// and coalesces repeated queries within 4 ms in the same frame.
+#[derive(Default)]
+struct FrameMouse {
+    velocity: [f32; 2],
+    last_stick: (f32, f32),
+    sampled: Option<Instant>,
+    idle_frames: u8,
+}
+
+impl FrameMouse {
+    fn reset(&mut self) {
+        self.velocity = [0.0; 2];
+        self.last_stick = (0.0, 0.0);
+        self.sampled = None;
+        self.idle_frames = 0;
+    }
+
+    fn sample(&mut self, dx: i32, dy: i32, now: Instant, c: &Controls, ads: bool) -> (f32, f32) {
+        if let Some(prev) = self.sampled
+            && now.duration_since(prev) < Duration::from_millis(4)
+        {
+            if dx != 0 || dy != 0 {
+                // Put back deltas that arrived during same-frame coalesce so the next frame sees them.
+                MOUSE_MOVED[0].fetch_add(dx, Ordering::Relaxed);
+                MOUSE_MOVED[1].fetch_add(dy, Ordering::Relaxed);
+            }
+            return self.last_stick;
+        }
+        let dt = self
+            .sampled
+            .replace(now)
+            .map_or(0.033, |t| now.duration_since(t).as_secs_f32())
+            .clamp(0.008, 0.150);
+
+        if dx == 0 && dy == 0 {
+            self.idle_frames = self.idle_frames.saturating_add(1);
+            if self.idle_frames >= 2 {
+                self.velocity = [0.0; 2];
+                self.last_stick = (0.0, 0.0);
+                return (0.0, 0.0);
+            }
+            // One brief decay frame bridges USB packet jitter without floaty drift.
+            self.velocity[0] *= 0.35;
+            self.velocity[1] *= 0.35;
+        } else {
+            self.idle_frames = 0;
+            let target_x = dx as f32 / dt;
+            let target_y = dy as f32 / dt;
+            let blend = 0.72_f32;
+            self.velocity[0] += blend * (target_x - self.velocity[0]);
+            self.velocity[1] += blend * (target_y - self.velocity[1]);
+        }
+
+        self.last_stick = mouse_stick_for(self.velocity[0], self.velocity[1], c, ads);
+        self.last_stick
+    }
 }
 
 fn fallback_with(keys: &[KeyState], mouse: &Mouse, c: &Controls) -> PadState {
@@ -538,6 +623,8 @@ struct State {
     pending: Vec<Event>,
     /// Device callbacks running now: token and thread.
     running: Vec<(u64, ThreadId)>,
+    /// Frame-synchronized mouse-to-stick state (sampled in `current_reading`).
+    frame_mouse: FrameMouse,
 }
 
 pub struct Hub {
@@ -585,6 +672,7 @@ impl Hub {
                 callbacks: Vec::new(),
                 pending: Vec::new(),
                 running: Vec::new(),
+                frame_mouse: FrameMouse::default(),
             }),
             returned: Condvar::new(),
         }));
@@ -834,6 +922,16 @@ extern "system" fn timestamp(_: This) -> u64 {
     now()
 }
 
+#[cfg(windows)]
+fn host_focused() -> bool {
+    host::focused()
+}
+
+#[cfg(not(windows))]
+fn host_focused() -> bool {
+    false
+}
+
 extern "system" fn current_reading(
     this: This,
     kind: u32,
@@ -841,7 +939,52 @@ extern "system" fn current_reading(
     out: Out,
 ) -> HRESULT {
     let hub = hub(this);
-    let state = hub.state();
+    let mut state = hub.state();
+    // Sample frame-synchronized mouse motion into the stand-in pad once per
+    // game frame so the 8 ms poll thread never drains/decays short flicks.
+    if kind & GAMEPAD_KIND != 0
+        && (device.is_null() || hub.index(device) == Some(FALLBACK))
+        && state.slots[FALLBACK].connected
+    {
+        let c = controls();
+        if c.mouse && host_focused() {
+            let (dx, dy) = (
+                MOUSE_MOVED[0].swap(0, Ordering::Relaxed),
+                MOUSE_MOVED[1].swap(0, Ordering::Relaxed),
+            );
+            if let Some(Value::Pad(pad)) =
+                state.slots[FALLBACK].history.back().map(|r| &r.value)
+            {
+                let mut pad = *pad;
+                let ads = pad.left_trigger > 0.25;
+                let (mx, my) = state.frame_mouse.sample(dx, dy, Instant::now(), &c, ads);
+                if mx.hypot(my) > pad.right_x.hypot(pad.right_y) {
+                    pad.right_x = mx;
+                    pad.right_y = my;
+                }
+                let slot = &mut state.slots[FALLBACK];
+                let new_val = Value::Pad(pad);
+                if slot.history.back().is_none_or(|r| r.value != new_val) {
+                    slot.sequence += 1;
+                    if slot.history.len() == HISTORY {
+                        slot.history.pop_front();
+                    }
+                    slot.history.push_back(Ref::new(Reading {
+                        vtable: &READING,
+                        refs: AtomicU32::new(1),
+                        device: &hub.devices[FALLBACK],
+                        sequence: slot.sequence,
+                        timestamp: now(),
+                        value: new_val,
+                    }));
+                }
+            }
+        } else if !host_focused() {
+            MOUSE_MOVED[0].swap(0, Ordering::Relaxed);
+            MOUSE_MOVED[1].swap(0, Ordering::Relaxed);
+            state.frame_mouse.reset();
+        }
+    }
     let newest = |i: usize| {
         state.slots[i]
             .history
@@ -1389,8 +1532,6 @@ mod host {
     #[derive(Default)]
     pub(super) struct Host {
         empty_until: [Option<Instant>; PADS],
-        /// The mouse's velocity (counts a second) and when it was last read.
-        mouse: (f32, f32, Option<Instant>),
         /// Sony pads on raw HID, in the slots XInput leaves free.
         hid: hid::devices::Pads,
         /// Which slots a HID pad answered last, so rumble reaches it.
@@ -1471,31 +1612,18 @@ mod host {
                 .collect()
         }
 
-        fn mouse(&mut self, c: &Controls) -> Mouse {
-            use std::sync::atomic::Ordering::Relaxed;
-            let (dx, dy) = (MOUSE_MOVED[0].swap(0, Relaxed), MOUSE_MOVED[1].swap(0, Relaxed));
-            let now = Instant::now();
-            let dt = self.mouse.2.map_or(0.008, |t| now.duration_since(t).as_secs_f32()).clamp(0.001, 0.1);
-            self.mouse.2 = Some(now);
+        fn mouse(&mut self, _c: &Controls) -> Mouse {
             if !focused() {
-                self.mouse.0 = 0.0;
-                self.mouse.1 = 0.0;
                 return Mouse::default();
             }
+            // Mouse motion is integrated frame-synchronously in `current_reading`
+            // so the 8 ms poll thread never drains or decays flicks between frames.
             let buttons = [0x01_u8, 0x02, 0x04, 0x05, 0x06]
                 .into_iter()
                 // SAFETY: plain queries.
                 .filter(|&vk| unsafe { GetAsyncKeyState(i32::from(vk)) } < 0)
                 .collect();
-            if !c.mouse {
-                return Mouse { buttons, ..Default::default() };
-            }
-            // Smoothed over about 25 ms: the title reads the pad once a frame.
-            let a = (dt / 0.025).min(1.0);
-            self.mouse.0 += (dx as f32 / dt - self.mouse.0) * a;
-            self.mouse.1 += (dy as f32 / dt - self.mouse.1) * a;
-            let (x, y) = mouse_stick(self.mouse.0, self.mouse.1, c);
-            Mouse { buttons, x, y }
+            Mouse { buttons, x: 0.0, y: 0.0 }
         }
 
         fn rumble(&mut self, slot: usize, low: u16, high: u16) {
@@ -1655,7 +1783,7 @@ mod host {
     }
 
     /// The foreground window is one of ours (the title's or our fallback).
-    fn focused() -> bool {
+    pub(super) fn focused() -> bool {
         let mut process = 0;
         // SAFETY: plain queries; a null window gives process 0.
         unsafe {
@@ -1949,6 +2077,32 @@ mod tests {
         let fast = Mouse { x: -0.6, y: -0.9, ..Default::default() };
         let p = fallback_with(&held, &fast, &c);
         assert_eq!((p.right_x, p.right_y), (-0.6, -0.9));
+    }
+
+    #[test]
+    fn frame_mouse_coalesces_same_frame_and_uses_ads_sensitivity() {
+        let c = Controls::parse("# comment\nsensitivity 2.0\nads_sensitivity 1.0\ndeadzone 0.16\ncurve 0.85\n");
+        assert_eq!(c.sensitivity, 2.0);
+        assert_eq!(c.ads_sensitivity, Some(1.0));
+        assert_eq!(c.deadzone, 0.16);
+        assert_eq!(c.curve, 0.85);
+
+        let (hip_x, _) = mouse_stick_for(200.0, 0.0, &c, false);
+        let (ads_x, _) = mouse_stick_for(200.0, 0.0, &c, true);
+        assert!(hip_x > ads_x, "hip-fire {hip_x} should turn faster than ADS {ads_x}");
+
+        let mut fm = FrameMouse::default();
+        let t0 = Instant::now();
+        let s1 = fm.sample(20, 0, t0, &c, false);
+        assert!(s1.0 > c.deadzone, "moved right: {s1:?}");
+        // Same-frame query (< 4 ms) gets identical stick vector.
+        let s2 = fm.sample(0, 0, t0 + Duration::from_millis(1), &c, false);
+        assert_eq!(s1, s2);
+        // One idle frame decays, second idle frame stops cleanly at zero.
+        let s3 = fm.sample(0, 0, t0 + Duration::from_millis(50), &c, false);
+        assert!(s3.0 < s1.0);
+        let s4 = fm.sample(0, 0, t0 + Duration::from_millis(100), &c, false);
+        assert_eq!(s4, (0.0, 0.0));
     }
 
     #[test]
