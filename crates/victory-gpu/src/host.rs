@@ -6260,38 +6260,26 @@ impl Host {
             }
         }
         // In the order given: what tells the title the card is done.
+        // Only `read_backs` must finish before `Late::Write` / `Late::Signal`;
+        // returning host resources (`card_done`, `own.landed`, `release_tables`)
+        // runs right after the loop so `CARD_WORK` / table locks never delay
+        // waking the title's render thread.
         stage.next("landing: read-backs, telling the title");
         let mut last = 0;
+        let mut cleanup = Vec::new();
         let mut landed = Vec::new();
         let mut telling = std::time::Instant::now();
         for item in items {
             telling = match item {
-                Late::Run(mut flight) => {
+                Late::Run(flight) => {
                     last = flight.number;
-                    // (Spans of their own: run opt1-ab's timeline had single
-                    // frames of 22 and 45 ms in this stage, and nothing said
-                    // in which part.)
                     {
                         let _part = crate::timeline::span("landing: read-backs into title memory");
                         for &i in &flight.order {
                             read_backs(flight.lists[i].host());
                         }
                     }
-                    if let Some(card) = flight.card {
-                        let _part = crate::timeline::span("landing: the card's steps done");
-                        self.card_done(card);
-                    }
-                    if let Some(own) = flight.own {
-                        let _part = crate::timeline::span("landing: our list landed");
-                        own.landed();
-                    }
-                    {
-                        let _part = crate::timeline::span("landing: tables released");
-                        for detached in &mut flight.lists {
-                            detached.release_tables();
-                        }
-                    }
-                    landed.push((flight.lists, flight.order));
+                    cleanup.push(flight);
                     crate::land::spent(crate::land::stat::READ_BACKS, telling)
                 }
                 Late::Write(at, what, bytes) => {
@@ -6306,6 +6294,24 @@ impl Host {
                 }
             };
         }
+        for mut flight in cleanup {
+            if let Some(card) = flight.card {
+                let _part = crate::timeline::span("landing: the card's steps done");
+                self.card_done(card);
+            }
+            if let Some(own) = flight.own {
+                let _part = crate::timeline::span("landing: our list landed");
+                own.landed();
+            }
+            {
+                let _part = crate::timeline::span("landing: tables released");
+                for detached in &mut flight.lists {
+                    detached.release_tables();
+                }
+            }
+            landed.push((flight.lists, flight.order));
+        }
+        telling = crate::land::spent(crate::land::stat::READ_BACKS, telling);
         if last > 0 {
             FINISHED.store(last, Ordering::Release);
             bury(last);
