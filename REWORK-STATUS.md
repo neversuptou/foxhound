@@ -105,6 +105,10 @@
 - В `PLAY.cmd` и `PLAY-KEYS.cmd`: добавлены `VICTORY_THIN_THREADS=4` и `VICTORY_FRESH_OPEN=0`.
 - Замер `PLAY-KEYS.cmd` (160с, avg 5080 draws, до 6717 draws): **медиана 16.8 fps** (было 15.2), **min 13.9 fps** (было 9.6, +45% — ноль просадок ниже 13.9 даже на 6.7k draws!), **max 19.5 fps**, `VIEWS` lock wait **237 → 48 мс (-80%)**, `VICTORY_THIN` **211 → 154–158 мс/кадр**, `while the title had not submitted` **39.7 → 2–4 мс**.
 
+## ПОРТ v0.8.3 (`a351981`, `e3b0437`, `e884ce4` — QUEUE_SNAPSHOT + PRESSURE_RELATIVE + KEEP_SHOWN=2 + RTX 50 MFG 6x)
+- Портированы из `origin/main` (v0.8.3): `e10d6b4` (`VICTORY_QUEUE_SNAPSHOT=1`), `804431e` (`VICTORY_PRESSURE_RELATIVE=1`), `1a473b4` (RTX 50 MFG `VICTORY_FRAMEGEN_FRAMES` до 6). В `PLAY.cmd`, `PLAY-FG.cmd`, `PLAY-KEYS.cmd` добавлены `VICTORY_KEEP_SHOWN=2`, `VICTORY_QUEUE_SNAPSHOT=1`, `VICTORY_PRESSURE_RELATIVE=1`.
+- Замер `PLAY-KEYS.cmd` (160с, плотный маршрут avg **7,395 draws**, до **8,748 draws**): на **6,874–7,421 draws** стабильные **15.4–16.7 fps** (ранее на 6.5k было 13.9–14.9 fps, **+1.5–2.0 fps**), на **8,249–8,748 draws** **12.1–14.7 fps** (мин **12.1 fps** на 8.7k draws!), загрузка GPU выросла **68–75% → 78–82%**, простой за submitting упал **12.4–15.1 → 6.4–11.2 мс**.
+
 ## ОЧЕРЕДЬ ИДЕЙ (по убыванию ценности)
 1. **Текущий билд (поверх `v-20fps-smooth` / `backup-20fps-smooth\`):**
    - База `v-20fps-smooth`: фикс чанкинга `wide_chunks` (0030) + Leila 0007 + батчинг `card.dirty` в `Shadow::take()` + отложенная уборка `card_done`/`own.landed`/`release_tables` после `Late::Signal` + убран лишний `title_memory_reading()` и аллокация буфера из `texback::land()`.
