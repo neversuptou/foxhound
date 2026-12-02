@@ -1353,6 +1353,91 @@ fn inline() -> bool {
 /// views, views of placed memory (for the memory line).
 static NAMED_WHOLE: [std::sync::atomic::AtomicU64; 2] = [const { std::sync::atomic::AtomicU64::new(0) }; 2];
 
+const KEPT_SHAPE_INDEX_LEN: usize = 512;
+
+thread_local! {
+    static NAMED_WHOLE_LOCAL: std::cell::Cell<[u32; 2]> = const { std::cell::Cell::new([0; 2]) };
+    /// Direct-mapped TLS cache from placed-view [`Shape`] to its immutable
+    /// shape index (shapes are append-only, so hits never go stale).
+    static KEPT_SHAPE_INDEX: std::cell::RefCell<Option<Box<[Option<(Shape, u32)>]>>> = const { std::cell::RefCell::new(None) };
+    /// TLS mirror of append-only `VIEW_SHAPES.list` for lock-free `placed_of`.
+    static KEPT_SHAPES_BY_IDX: std::cell::RefCell<Vec<Option<Shape>>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+#[inline]
+fn bump_named_whole(which: usize) {
+    NAMED_WHOLE_LOCAL.with(|cell| {
+        let mut counts = cell.get();
+        counts[which] += 1;
+        if counts[which] >= 64 {
+            NAMED_WHOLE[which].fetch_add(u64::from(counts[which]), std::sync::atomic::Ordering::Relaxed);
+            counts[which] = 0;
+        }
+        cell.set(counts);
+    });
+}
+
+#[inline]
+fn hash_shape(shape: &Shape) -> usize {
+    let mut h = 0x9E37_79B9_7F4A_7C15u64 ^ u64::from(shape.0);
+    for &w in &shape.1 {
+        h = (h.rotate_left(5) ^ u64::from(w)).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    }
+    for &w in &shape.2 {
+        h = (h.rotate_left(5) ^ u64::from(w)).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    }
+    ((h ^ (h >> 32)) as usize) & (KEPT_SHAPE_INDEX_LEN - 1)
+}
+
+#[inline]
+fn kept_shape_index(shape: &Shape) -> Option<u32> {
+    let slot = hash_shape(shape);
+    KEPT_SHAPE_INDEX.with(|cell| {
+        let cache = cell.borrow();
+        cache
+            .as_ref()
+            .and_then(|slots| slots[slot].as_ref())
+            .filter(|(s, _)| s == shape)
+            .map(|&(_, idx)| idx)
+    })
+}
+
+#[inline]
+fn keep_shape_index(shape: Shape, idx: u32) {
+    let slot = hash_shape(&shape);
+    KEPT_SHAPE_INDEX.with(|cell| {
+        let mut cache = cell.borrow_mut();
+        let slots = cache.get_or_insert_with(|| vec![None; KEPT_SHAPE_INDEX_LEN].into_boxed_slice());
+        slots[slot] = Some((shape, idx));
+    });
+}
+
+#[inline]
+fn placed_of_cached(i: u32, generation: u32) -> Option<View> {
+    let payload = payload(i, generation);
+    let address = payload & ((1 << PLACED_ADDRESS_BITS) - 1);
+    let idx = (payload >> PLACED_ADDRESS_BITS) as usize;
+    let shape = KEPT_SHAPES_BY_IDX.with(|cell| {
+        cell.borrow().get(idx).copied().flatten()
+    }).or_else(|| {
+        let found = shapes_read().list.get(idx).copied()?;
+        KEPT_SHAPES_BY_IDX.with(|cell| {
+            let mut v = cell.borrow_mut();
+            if v.len() <= idx {
+                v.resize(idx + 1, None);
+            }
+            v[idx] = Some(found);
+        });
+        Some(found)
+    })?;
+    let (unordered, resource, rest) = shape;
+    let mut desc = [0u32; 16];
+    desc[..10].copy_from_slice(&rest[..10]);
+    (desc[10], desc[11]) = (address as u32, (address >> 32) as u32);
+    desc[12..].copy_from_slice(&rest[10..]);
+    Some(View::Placed(unordered, resource, desc))
+}
+
 /// The two record words of the 62 bits `payload` of kind `kind`.
 fn kind_words(kind: u32, payload: u64) -> [u32; 2] {
     [payload as u32, kind << KIND_SHIFT | (payload >> 32) as u32]
@@ -1457,18 +1542,6 @@ impl ViewShapes {
         self.index.insert(shape, at);
         Some(at)
     }
-
-    /// The view of placed memory [`placed_words`] named.
-    fn placed_of(&self, i: u32, generation: u32) -> Option<View> {
-        let payload = payload(i, generation);
-        let address = payload & ((1 << PLACED_ADDRESS_BITS) - 1);
-        let &(unordered, resource, rest) = self.list.get((payload >> PLACED_ADDRESS_BITS) as usize)?;
-        let mut desc = [0u32; 16];
-        desc[..10].copy_from_slice(&rest[..10]);
-        (desc[10], desc[11]) = (address as u32, (address >> 32) as u32);
-        desc[12..].copy_from_slice(&rest[10..]);
-        Some(View::Placed(unordered, resource, desc))
-    }
 }
 
 impl Views {
@@ -1508,24 +1581,28 @@ impl Views {
 /// The two words that name `view` in a record: the view itself where its
 /// kind allows ([`Views`]), else its table entry.
 fn words_for(view: View) -> [u32; 2] {
-    use std::sync::atomic::Ordering::Relaxed;
     if inline() {
         match &view {
             View::Constant(address, size) => {
                 if let Some(words) = constant_words(*address, *size) {
-                    NAMED_WHOLE[0].fetch_add(1, Relaxed);
+                    bump_named_whole(0);
                     return words;
                 }
             }
             View::Placed(unordered, resource, desc) => {
                 let (shape, address) = shape_of(*unordered, resource, desc);
                 if address >> PLACED_ADDRESS_BITS == 0 {
-                    // Nearly every placed view has a shape seen before.
-                    let known = shapes_read().index.get(&shape).copied();
-                    let shape = known.or_else(|| shapes_write().shape(shape));
-                    if let Some(shape) = shape {
-                        NAMED_WHOLE[1].fetch_add(1, Relaxed);
-                        return placed_words(shape, address);
+                    // Nearly every placed view has a shape seen before: check
+                    // the append-only TLS cache before touching VIEW_SHAPES.
+                    let idx = kept_shape_index(&shape).or_else(|| {
+                        let known = shapes_read().index.get(&shape).copied();
+                        let found = known.or_else(|| shapes_write().shape(shape))?;
+                        keep_shape_index(shape, found);
+                        Some(found)
+                    });
+                    if let Some(idx) = idx {
+                        bump_named_whole(1);
+                        return placed_words(idx, address);
                     }
                 }
             }
@@ -1819,7 +1896,7 @@ fn view_at(i: u32, generation: u32) -> Option<View> {
             (*current == generation).then(|| view.clone())
         }
         CONSTANT => Some(constant_of(i, generation)),
-        PLACED => shapes_read().placed_of(i, generation),
+        PLACED => placed_of_cached(i, generation),
         _ => None,
     }
 }

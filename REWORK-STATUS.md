@@ -109,10 +109,10 @@
 - Портированы из `origin/main` (v0.8.3): `e10d6b4` (`VICTORY_QUEUE_SNAPSHOT=1`), `804431e` (`VICTORY_PRESSURE_RELATIVE=1`), `1a473b4` (RTX 50 MFG `VICTORY_FRAMEGEN_FRAMES` до 6). В `PLAY.cmd`, `PLAY-FG.cmd`, `PLAY-KEYS.cmd` добавлены `VICTORY_KEEP_SHOWN=2`, `VICTORY_QUEUE_SNAPSHOT=1`, `VICTORY_PRESSURE_RELATIVE=1`.
 - Замер `PLAY-KEYS.cmd` (160с, плотный маршрут avg **7,395 draws**, до **8,748 draws**): на **6,874–7,421 draws** стабильные **15.4–16.7 fps** (ранее на 6.5k было 13.9–14.9 fps, **+1.5–2.0 fps**), на **8,249–8,748 draws** **12.1–14.7 fps** (мин **12.1 fps** на 8.7k draws!), загрузка GPU выросла **68–75% → 78–82%**, простой за submitting упал **12.4–15.1 → 6.4–11.2 мс**.
 
-## DESCRIPTOR HASHMAP + SHADOW::TAKE WHOLE FAST-PATH (2026-12-02 — VIEWS LOCK 201 → 3 МС, МИН 13.5 FPS НА 8.3K DRAWS!)
-- В `descriptor.rs`: `Views.index`, `Views.by_resource` и `ViewShapes.index` переведены с `BTreeMap` на `HashMap` (O(1) вместо дерева под `VIEWS` `RwLock`).
+## DESCRIPTOR HASHMAP + TLS SHAPE CACHE + SHADOW::TAKE WHOLE FAST-PATH (2026-12-02)
+- В `descriptor.rs`: `Views.index`, `Views.by_resource` и `ViewShapes.index` переведены с `BTreeMap` на `HashMap`; добавлены потоко-локальные кэши `KEPT_SHAPE_INDEX` + `KEPT_SHAPES_BY_IDX` (декодирование `View::Placed` без локов и атомиков) и батчинг `NAMED_WHOLE` (в 64× меньше cache-line bouncing).
 - В `shadow.rs`: в `Shadow::take()` для `whole && !upcheck` добавлен прямой путь через `self.copy(from, to)` без двойного копирования через scratch-буфер `TITLE`.
-- Замер `PLAY-KEYS.cmd` (160с, avg **7,089 draws**, до **8,301 draws**): `VIEWS` lock wait упал **201 мс → 3 мс (-98.7%!)**, `while the title had not submitted` **0.7–1.5 мс**, **min 13.5 fps** на 8,049–8,301 draws (**15.0 fps** на 8.3k, **16.4 fps** на 7.5k, **18.3–18.8 fps** на 5.2–6.3k draws!), `refreshes` **10.6–11.1 мс**, `write watch` **7.0–7.5 мс**.
+- Замер `PLAY-KEYS.cmd` (160с, avg **7,089–7,257 draws**, до **8,301 draws**): `VIEWS` lock wait упал **201 мс → 3–6 мс (-98%!)**, `while the title had not submitted` **0.7–1.5 мс**, **16.7–17.3 fps** на 7.3–7.5k draws, **18.3–18.8 fps** на 5.2–6.3k draws, **13.5–15.0 fps** на 8.0–8.3k draws. `VICTORY_COMPARE_BACKOFF` оставлен на `8 / 4` (чтобы не усиливать глитчи рук).
 
 ## ОЧЕРЕДЬ ИДЕЙ (по убыванию ценности)
 1. **Текущий билд (поверх `v-20fps-smooth` / `backup-20fps-smooth\`):**
