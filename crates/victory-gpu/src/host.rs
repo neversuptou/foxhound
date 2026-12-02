@@ -3795,6 +3795,24 @@ fn fill_is_titles(src: usize, len: usize) -> bool {
     on && len <= SMALL && (crate::watch::written_since_taken(src, len) || !crate::watch::landed_lately(src, len, 600))
 }
 
+/// Whether a copy at its place in a list ([`place`]) into bytes that flights in the air may write is taken for
+/// the title's own: title memory takes it at submission, as with nothing in the air, and the steps of the
+/// submission that read its destination on the CPU do not wait for the flights (`VICTORY_PLACED_TITLE=1`; off
+/// by default; Leila 0010, measured there at 88.5 -> 73.9 ms a frame).
+///
+/// `declared`: whether a flight in the air declares the destination at all. Where none does, nothing in the
+/// air can write it, whatever landed there before, so only the copy's source is in question
+/// ([`fill_is_titles`]). Where one does, the destination counts as the title's while no shader's write went
+/// into it in the last 600 frames. `VICTORY_PLACED_UNDECLARED=0`: the last 600 frames asked of every
+/// destination.
+fn placed_is_titles(dst: usize, len: usize, declared: bool) -> bool {
+    const SMALL: usize = 64 << 10;
+    static ON: OnceLock<bool> = OnceLock::new();
+    let on = *ON.get_or_init(|| std::env::var_os("VICTORY_PLACED_TITLE").is_some_and(|v| v == "1"));
+    on && len <= SMALL
+        && (!declared && crate::toggled!("VICTORY_PLACED_UNDECLARED") || !crate::watch::landed_lately(dst, len, 600))
+}
+
 /// Diagnostics: the waits for flights, by what waited, why it was not done
 /// on the card ([`card_steps`]), its bytes, and the declared write it lies
 /// in (start, bytes).
@@ -9301,11 +9319,17 @@ impl HostList {
                         crate::heap_marks::prep_wrote();
                     }
                     let free = !touches(air, p.src, p.src + p.len) && !touches(air, p.dst, p.dst + p.len);
+                    // Under flights' declared writes, but the title's own by what has landed there
+                    // ([`placed_is_titles`]).
+                    let titles = !free && p.titles(&air);
                     batch.fill();
                     if free {
                         batch.title_written();
                     }
-                    if let Some(bytes) = p.prepare(free) {
+                    if titles {
+                        batch.title_written();
+                    }
+                    if let Some(bytes) = p.prepare(free, titles) {
                         batch.placed.push((p.shadow.clone(), p.dst, bytes));
                     }
                     (started, p.len)
@@ -10214,13 +10238,37 @@ impl Batch {
         let _flush = crate::timeline::span("refreshes of copies");
         let started = std::time::Instant::now();
         let before = [0, 2].map(|i| PREPARING[i].load(Ordering::Relaxed));
-        // Those known to copy nothing are said so here, unless they are very
-        // many: then beside the others.
         const FEW: usize = 256;
         let mut spans = spans;
         let many = spans.len() > FEW;
-        if !many {
-            let all = spans.len();
+        let all = spans.len();
+        if many {
+            // Those known to copy nothing are looked at first (Leila 0030:
+            // very many, on all the threads), so the asking ahead takes in
+            // only what may copy.
+            let nothing: Vec<std::sync::atomic::AtomicBool> =
+                (0..all).map(|_| std::sync::atomic::AtomicBool::new(false)).collect();
+            std::thread::scope(|scope| {
+                for (ci, chunk) in spans.chunks(64).enumerate() {
+                    let nothing = &nothing;
+                    scope.spawn(move || {
+                        let j = crate::watch::read_journal();
+                        for (k, (shadow, from, to)) in chunk.iter().enumerate() {
+                            if shadow.nothing_new_in(&j, *from, *to - *from) {
+                                nothing[ci * 64 + k].store(true, Ordering::Relaxed);
+                            }
+                        }
+                    });
+                }
+            });
+            let mut at = 0;
+            spans.retain(|_| {
+                let keep = !nothing[at].load(Ordering::Relaxed);
+                at += 1;
+                keep
+            });
+            FLUSHES[2].fetch_add((all - spans.len()) as u64, Ordering::Relaxed);
+        } else {
             {
                 let j = crate::watch::read_journal();
                 spans.retain(|(shadow, from, to)| !shadow.nothing_new_in(&j, *from, *to - *from));
@@ -10385,12 +10433,40 @@ impl Batch {
         // once a frame: on the threads, below.)
         const FEW: usize = 256;
         let light = crate::watch::light();
-        if light && self.refreshes.len() <= FEW {
+        if light {
             let started = std::time::Instant::now();
             let all = self.refreshes.len();
-            {
-                let j = crate::watch::read_journal();
-                self.refreshes.retain(|(shadow, from, to)| !shadow.nothing_new_in(&j, *from, *to - *from));
+            if all <= FEW {
+                {
+                    let j = crate::watch::read_journal();
+                    self.refreshes.retain(|(shadow, from, to)| !shadow.nothing_new_in(&j, *from, *to - *from));
+                }
+            } else {
+                // (Leila 0030): a frame's many are looked at on all the
+                // threads, before the asking, so it takes in only what may
+                // copy.
+                let refreshes = &self.refreshes;
+                let nothing: Vec<std::sync::atomic::AtomicBool> =
+                    (0..all).map(|_| std::sync::atomic::AtomicBool::new(false)).collect();
+                std::thread::scope(|scope| {
+                    for (ci, chunk) in refreshes.chunks(64).enumerate() {
+                        let nothing = &nothing;
+                        scope.spawn(move || {
+                            let j = crate::watch::read_journal();
+                            for (k, (shadow, from, to)) in chunk.iter().enumerate() {
+                                if shadow.nothing_new_in(&j, *from, *to - *from) {
+                                    nothing[ci * 64 + k].store(true, Ordering::Relaxed);
+                                }
+                            }
+                        });
+                    }
+                });
+                let mut at = 0;
+                self.refreshes.retain(|_| {
+                    let keep = !nothing[at].load(Ordering::Relaxed);
+                    at += 1;
+                    keep
+                });
             }
             PREPARING[0].fetch_add(started.elapsed().as_micros() as u64, Ordering::Relaxed);
             FLUSHES[2].fetch_add((all - self.refreshes.len()) as u64, Ordering::Relaxed);
