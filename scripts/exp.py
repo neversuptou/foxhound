@@ -6,10 +6,10 @@ RUNS = r"F:\mine\foxhound\runs"
 os.makedirs(RUNS, exist_ok=True)
 
 def kill():
-    for n in ("victory.exe", "victory-diag.exe", "victory-new.exe", "victory-base.exe", "game_scarlett_master.exe"):
-        subprocess.run(["taskkill", "/F", "/IM", n], capture_output=True)
+    # every victory*.exe whatever its name (victory-new.exe, victory-cpus.exe ...), and the title itself
     subprocess.run(["powershell", "-NoProfile", "-Command",
-        "Get-Process | ? {$_.Name -like 'victory_gpu*'} | Stop-Process -Force"], capture_output=True)
+        "Get-Process | Where-Object { $_.Name -like 'victory*' -or $_.Name -eq 'game_scarlett_master' } | Stop-Process -Force"],
+        capture_output=True)
 
 def parse(path):
     pat = re.compile(r"([\d.]+) fps, ([\d.]+) ms/frame \(([\d.]+) preparing: copies ([\d.]+) ms.*?; ([\d.]+) on the GPU; ([\d.]+) copying back.*?\), (\d+) draws/frame")
