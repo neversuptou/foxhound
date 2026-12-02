@@ -74,6 +74,10 @@
 - НЕ решено (архитектурный потолок): compare-налог привязан к per-frame CPU-записям тайтла; 8.7k draws рендера тайтла. Пути дальше: мердж draw-вызовов (недели), апстрим-релизы, FG для «ощущаемых 30».
 - При возобновлении: сначала перечитать этот файл целиком + gta6recomp-fake-port.md.
 
+## ПАПКА ИГРЫ УБРАНА ОТ МУСОРА (2026-12-02)
+- Остались ТОЛЬКО: victory.exe (рабочий), PLAY.cmd, PLAY-FG.cmd (FG-вариант), PLAY-KEYS.cmd (автозамер), backup-15.8-stable (откат). Удалены: старые бэкапы (17.3/20fps), экспериментальные exe (lazy/test/diag), 8 тестовых PLAY-*.cmd, стоковая папка foxhound-082.
+- Сток v0.8.2 если нужен: F:\mine\upstream-ref\foxhound-082.zip (SHA сверен).
+
 ## ОЧЕРЕДЬ ИДЕЙ (по убыванию ценности)
 1. **Текущий билд (поверх `v-20fps-smooth` / `backup-20fps-smooth\`):**
    - База `v-20fps-smooth`: фикс чанкинга `wide_chunks` (0030) + Leila 0007 + батчинг `card.dirty` в `Shadow::take()` + отложенная уборка `card_done`/`own.landed`/`release_tables` после `Late::Signal` + убран лишний `title_memory_reading()` и аллокация буфера из `texback::land()`.
