@@ -244,8 +244,34 @@ pub(crate) fn args_seen(dispatch: bool, arguments: u64, len: u64) {
     ARGS[usize::from(dispatch) * 2 + usize::from(gpu)].fetch_add(1, Ordering::Relaxed);
 }
 
+/// Of the executions that follow a changed binding: how many changed each kind (pipeline, heaps, tables,
+/// root views, vertex and index buffers), and how many changed only tables and views.
+static KINDS: [AtomicU64; 7] = [const { AtomicU64::new(0) }; 7];
+
+pub(crate) fn kinds(verdict: Verdict, changed: [bool; 5]) {
+    if verdict != Verdict::Rebound {
+        return;
+    }
+    KINDS[0].fetch_add(1, Ordering::Relaxed);
+    for (i, c) in changed.iter().enumerate() {
+        if *c {
+            KINDS[1 + i].fetch_add(1, Ordering::Relaxed);
+        }
+    }
+    if !changed[0] && !changed[1] && !changed[4] {
+        KINDS[6].fetch_add(1, Ordering::Relaxed);
+    }
+}
+
 /// The frame line of the joining: per frame of the last `frames`.
 pub(crate) fn line(frames: f64) {
+    let [n, pipe, heaps, tables, views, bufs, only] =
+        std::array::from_fn::<f64, 7, _>(|i| KINDS[i].swap(0, Ordering::Relaxed) as f64 / frames);
+    if n > 0.0 {
+        tracing::info!(
+            "executions after a changed binding, per frame: {n:.0}; changed the pipeline in {pipe:.0}, heaps {heaps:.0},              tables {tables:.0}, root views {views:.0}, vertex/index buffers {bufs:.0}; only tables and views (no pipeline,              heaps or buffers): {only:.0}"
+        );
+    }
     let [dc, dg, pc, pg] = std::array::from_fn::<f64, 4, _>(|i| ARGS[i].swap(0, Ordering::Relaxed) as f64 / frames);
     if dc + dg + pc + pg > 0.0 {
         tracing::info!(

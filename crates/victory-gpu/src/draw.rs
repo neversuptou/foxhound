@@ -588,6 +588,9 @@ pub(crate) struct State {
     recording: u64,
     /// See [`State::rebinds`].
     rebinds: [u64; 2],
+    /// What `rebinds`' second count was made of: pipeline, heaps, tables, root views, vertex and index buffers.
+    kinds: [u64; 5],
+    kinds_seen: [u64; 5],
 }
 
 impl Drop for State {
@@ -1485,7 +1488,7 @@ impl State {
     }
 
     pub(crate) fn set_pipeline(&mut self, pipeline: This) {
-        self.rebound(OTHERS, self.pipeline != pipeline as usize);
+        self.rebound_kind(0, self.pipeline != pipeline as usize);
         self.pipeline = pipeline as usize;
     }
 
@@ -1497,11 +1500,23 @@ impl State {
                 self.heaps[usize::from(samplers)] = h as usize;
             }
         }
-        self.rebound(OTHERS, was != self.heaps);
+        self.rebound_kind(1, was != self.heaps);
     }
 
     /// The title changed (`changed`) what the next draw or dispatch binds:
     /// root constants ([`CONSTANTS`]) or the rest ([`OTHERS`]).
+    fn rebound_kind(&mut self, kind: usize, changed: bool) {
+        self.kinds[kind] += u64::from(changed);
+        self.rebound(OTHERS, changed);
+    }
+
+    /// Which of the kinds changed since the last execution asked.
+    pub(crate) fn kinds_changed(&mut self) -> [bool; 5] {
+        let now = self.kinds;
+        let seen = std::mem::replace(&mut self.kinds_seen, now);
+        std::array::from_fn(|i| now[i] != seen[i])
+    }
+
     fn rebound(&mut self, what: usize, changed: bool) {
         self.rebinds[what] += u64::from(changed);
     }
@@ -1524,12 +1539,12 @@ impl State {
 
     pub(crate) fn set_table(&mut self, compute: bool, slot: u32, handle: u64) {
         let changed = set(self.roots(compute), slot, Root::Table(handle));
-        self.rebound(OTHERS, changed);
+        self.rebound_kind(2, changed);
     }
 
     pub(crate) fn set_view(&mut self, compute: bool, slot: u32, address: u64) {
         let changed = set(self.roots(compute), slot, Root::View(address));
-        self.rebound(OTHERS, changed);
+        self.rebound_kind(3, changed);
     }
 
     pub(crate) fn set_constants(&mut self, compute: bool, slot: u32, values: &[u32], offset: u32) {
@@ -1559,7 +1574,7 @@ impl State {
                 *slot = *v;
             }
         }
-        self.rebound(OTHERS, changed);
+        self.rebound_kind(4, changed);
     }
 
     pub(crate) fn clear_vertex_buffers(&mut self, start: u32, count: u32) {
@@ -1568,12 +1583,12 @@ impl State {
             changed |= *slot != VertexView::default();
             *slot = VertexView::default();
         }
-        self.rebound(OTHERS, changed);
+        self.rebound_kind(4, changed);
     }
 
     pub(crate) fn set_index_buffer(&mut self, view: Option<&IndexView>) {
         let index = view.copied().unwrap_or_default();
-        self.rebound(OTHERS, self.index != index);
+        self.rebound_kind(4, self.index != index);
         self.index = index;
     }
 
@@ -5585,6 +5600,7 @@ impl State {
             joined
         };
         merge::count(verdict, joined);
+        merge::kinds(verdict, self.kinds_changed());
         if !joined {
             let ran = match kind {
                 DRAW | INDEXED => self.prepare(list, kind == INDEXED).is_some(),
