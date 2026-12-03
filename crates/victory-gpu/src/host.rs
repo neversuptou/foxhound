@@ -11472,6 +11472,15 @@ fn chain_flags(tearing: bool) -> DXGI_SWAP_CHAIN_FLAG {
 /// When the last present was counted ([`coarse_ms`]; 0 before the first).
 pub(crate) static LAST_PRESENT_MS: AtomicU64 = AtomicU64::new(0);
 
+/// The draws a frame, smoothed over the last few frames, times ten (`crate::frame_draws`).
+static FRAME_DRAWS_X10: AtomicU64 = AtomicU64::new(0);
+static FRAME_DRAWS_SEEN: AtomicU64 = AtomicU64::new(0);
+
+/// Draws a frame over the last few frames (what the translating threads' load follows).
+pub fn frame_draws() -> f32 {
+    FRAME_DRAWS_X10.load(Ordering::Relaxed) as f32 / 10.0
+}
+
 fn frame_times_line(intervals: &mut Vec<f32>) {
     if intervals.is_empty() {
         return;
@@ -11542,6 +11551,16 @@ impl Meter {
             self.copy_stats_frames += 1;
         }
         LAST_PRESENT_MS.store(coarse_ms(), Ordering::Relaxed);
+        {
+            let drawn_now = crate::draw::drawn();
+            let before = FRAME_DRAWS_SEEN.swap(drawn_now, Ordering::Relaxed);
+            // (Not the first frame, and not a counter that went back.)
+            if before != 0 && drawn_now >= before {
+                let now = (drawn_now - before) as f64 * 10.0;
+                let avg = FRAME_DRAWS_X10.load(Ordering::Relaxed) as f64;
+                FRAME_DRAWS_X10.store((if avg == 0.0 { now } else { avg * 0.85 + now * 0.15 }) as u64, Ordering::Relaxed);
+            }
+        }
         let now = std::time::Instant::now();
         self.intervals.push((now - self.last).as_secs_f32() * 1000.0);
         self.last = now;

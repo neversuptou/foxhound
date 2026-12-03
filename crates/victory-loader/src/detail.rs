@@ -221,14 +221,89 @@ pub(crate) fn asked_vehicle_lod_bias() -> Option<f32> {
 /// looked at twice a second, put back if the title stored another, and said
 /// the first times.
 #[cfg(windows)]
+/// Where the draws a frame come from (set by the title's runner before [`apply_asked`]).
+static DRAWS: std::sync::OnceLock<fn() -> f32> = std::sync::OnceLock::new();
+
+/// Tells [`hold`] where to read the draws a frame from (`VICTORY_LOD_ADAPT`).
+pub fn adapt_draws_source(source: fn() -> f32) {
+    let _ = DRAWS.set(source);
+}
+
+/// `VICTORY_LOD_ADAPT=1` (or `<draws1>,<draws2>`, default 5500,8000): while the draws a frame stay over
+/// the first number the world LOD scale and small-object cull the title was asked for are taken one step
+/// further (lod 0.08 / cull 9), over the second two steps (lod 0.05 / cull 13); back to what was asked
+/// after the draws have stayed some way under for four seconds. The frames that hitch are the ones with
+/// 6,000 to 10,000 draws: the threads that translate them are the limit there (profile, hitch run), and
+/// fewer draws are the one thing that lifts it.
+fn adapt_levels() -> Option<(f32, f32)> {
+    let v = std::env::var("VICTORY_LOD_ADAPT").ok()?;
+    if v == "1" {
+        return Some((5500.0, 8000.0));
+    }
+    let (a, b) = v.split_once(',')?;
+    Some((a.trim().parse().ok()?, b.trim().parse().ok()?))
+}
+
+/// The value of a held global at an adaptive level: the LOD scale and distance lower, the cull higher, never
+/// past what was asked.
+fn at_level(offset: usize, asked: f32, level: u32) -> f32 {
+    const LOD: [f32; 2] = [0.08, 0.05];
+    const CULL: [f32; 2] = [9.0, 13.0];
+    if level == 0 {
+        return asked;
+    }
+    let i = (level as usize - 1).min(1);
+    match offset {
+        LOD_SCALE_GLOBAL => asked.min(LOD[i]),
+        LOD_METRES_GLOBAL => asked.min(LOD[i] * 950.0 + 50.0),
+        SMALL_CULL_GLOBAL => asked.max(CULL[i]),
+        _ => asked,
+    }
+}
+
 fn hold(base: usize, held: Vec<(usize, f32)>) {
     let spawned = std::thread::Builder::new()
         .name("victory-lod".into())
         .spawn(move || {
             let mut said = 0;
+            let adapt = adapt_levels().filter(|_| DRAWS.get().is_some());
+            let mut level = 0u32;
+            let mut calm_since: Option<std::time::Instant> = None;
+            let mut changes = 0;
+            if let Some((a, b)) = adapt {
+                tracing::info!(draws1 = a, draws2 = b, "detail: LOD and cull follow the draws a frame (VICTORY_LOD_ADAPT)");
+            }
             loop {
-                std::thread::sleep(std::time::Duration::from_millis(500));
-                for &(offset, value) in &held {
+                std::thread::sleep(std::time::Duration::from_millis(if adapt.is_some() { 250 } else { 500 }));
+                if let (Some((hi1, hi2)), Some(source)) = (adapt, DRAWS.get()) {
+                    let d = source();
+                    let wanted = if d > hi2 { 2 } else if d > hi1 { 1 } else { 0 };
+                    let before = level;
+                    if wanted > level {
+                        level = wanted;
+                        calm_since = None;
+                    } else if wanted < level {
+                        // Down only when the draws are well under the line of the level held.
+                        let line = if level == 2 { hi2 } else { hi1 };
+                        if d < line * 0.8 {
+                            let since = *calm_since.get_or_insert_with(std::time::Instant::now);
+                            if since.elapsed() >= std::time::Duration::from_secs(4) {
+                                level -= 1;
+                                calm_since = None;
+                            }
+                        } else {
+                            calm_since = None;
+                        }
+                    } else {
+                        calm_since = None;
+                    }
+                    if level != before && changes < 60 {
+                        changes += 1;
+                        tracing::info!(level, draws = d, "detail: adaptive LOD level");
+                    }
+                }
+                for &(offset, asked) in &held {
+                    let value = at_level(offset, asked, level);
                     let at = (base + offset) as *mut u32;
                     // SAFETY: an aligned global in the data of the title's
                     // image, which stays mapped; the title reads and writes

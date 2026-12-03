@@ -332,7 +332,11 @@ pub fn run(
         // VICTORY_SMALL_CULL, VICTORY_VEHICLE_LOD_BIAS; each off without it).
         // SAFETY: the image stays mapped and nothing of it has run yet.
         #[cfg(windows)]
-        unsafe { victory_loader::detail::apply_asked(image.base(), size) };
+        {
+            victory_loader::detail::adapt_draws_source(victory_hle::frame_draws);
+            // SAFETY: as above.
+            unsafe { victory_loader::detail::apply_asked(image.base(), size) };
+        }
     }
     // The frame rate (VICTORY_FRAME_INTERVAL_MS, off without it): our frame
     // clock ticks at that interval (victory-gpu), and the title is given
