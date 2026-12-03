@@ -197,3 +197,11 @@
 - Старт геймплея: разовый всплеск 5–10 с (prep 40–52 мс, copies 20, текстуры 37 МБ, heap-проход 9 мс) — загрузка мира, не пайплайны. warm --used (3851 пайплайн, 296 с, медиана 124 мс/пайплайн, p99 5 с) её не убрал. Полный warm: 12000/88793 сделано (26/с, ~1 ч всего), продолжается с места остановки. Отпечаток кэша меняется с каждой новой сборкой → после финального деплоя warm заново.
 - A/B (deployed exe): base 20.3/14.8, base2 20.0/14.5; TIERS=1,1,-1 19.6/14.5; 1,1,-2 18.6/1.8; 0,0,-2 21.6/15.5 (+1.4, в пределах шума). Приоритеты не дают устойчивого прироста.
 - Вывод: до 27 fps не достичь ни настройками, ни приоритетами; нужны правки горячих функций трансляции list-потоков (bind/prepare_for/make_listed_into, ~134 мс CPU/кадр) — высокий риск артефактов.
+
+## 2026-12-02 evening: A/B round on victory-cpus.exe (same route, median / min fps)
+base 20.3/10.7, 19.8/12.1 (twice) | VICTORY_MESH_TEST=noexec (mesh executions not run) 23.6/14.0 | OUR_CPUS 4-11 / 2-11 / 6-11: 21.0 / 20.1 / 21.0 (noise)
+LOD .25+cull 3: 22.0/13.3 (maybe +1-2, repeat) | LOD .5+cull 1: 19.3 | ambient set 19.0 | EARLY_DEPTH 11.4 (hurts) | misc set (ASK_FIRST, CARD_AWAKE, WC_NO_BACK, SOFT_VIEWS, STORE_BESIDE, GUARD_HOT) 14.0 | all 19.8 | FRAMEGEN=0 20.7 (FG does not touch render rate).
+Verdicts: no env switch beats the base. Card side (diag4, timing run): 35 ms a frame = indirect 19.8 ms in ~3950 executions (5 us each), dispatch 9.4 ms in 1370, mesh 3.8 ms in 626: no hot shader, thin spread over many tiny commands.
+INDIRECT_MERGE cannot help: of 3950 executions 2589 follow a binding change by the title (different state each), 995 are another kind/pipeline, 0 could join. Real gain needs bindless draw-merging (multi-day).
+CPU (list thread profile): bind 59% inclusive, make_listed_into 22%, readable 13%; these already have per-list caches (fresh_tables, find_ready); remaining micro-gains are < 1 fps each and touch hazard-prone code.
+Launcher: extra with LOD .5 / cull 1 gave 16 fps ("7 fps" report was a cold exe + this); restored .15 / 6.0.
