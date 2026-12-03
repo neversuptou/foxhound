@@ -209,3 +209,8 @@ Launcher: extra with LOD .5 / cull 1 gave 16 fps ("7 fps" report was a cold exe 
 ## Census of indirect arguments (victory-cpus.exe, commit "census: ...")
 Executions of one record without a count, per frame: draws 23 args written by the title's processor only, 3733 by shaders too; dispatches 1 / 291.
 Verdict: replacing ExecuteIndirect with direct draws is closed (the title builds its draws on the card, CPU cannot read the arguments). What remains is bindless draw-merging (multi-day). The run's fps (17-18) is not comparable (the user's game ran at the same time).
+
+## Draw-merge feasibility (branch draw-merge, victory-merge.exe)
+After a changed binding, per frame: 1331 executions; the pipeline changed in 226, heaps 0, buffers 0, tables 1331, root views 1069; only tables+views (no pipeline/heaps/buffers): 1105.
+So ~1100 executions a frame could join in principle with a signature that sets per-record root constants (table offsets) and root views, filled by a gather pass (shortcut: the bindings' side effects - barriers, table copies - would still run per draw on the CPU).
+Estimate: merging removes only the per-command card overhead of those ~1100 of ~3950 executions. The whole mesh execution set is worth 3.3 fps (VICTORY_MESH_TEST=noexec), so this part is < 1 fps; the CPU side (bind 59%) stays. Not worth the hazard (stale bindings, lost barriers). Closed unless a card-side per-command cost is shown to be higher than that.
