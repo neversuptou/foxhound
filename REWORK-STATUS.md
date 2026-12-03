@@ -237,3 +237,8 @@ Run-order effect to remember: draws/frame of an identical config fall by 30% ove
 Epoch moved ~3000 times a frame: transition_copy first note of a texture 1950, a real state change 600, reset 430 (host.rs places by line).
 With the first-note bump off: ~1000 a frame, but fps median ona 23.4, onb 23.1 vs offa 24.2, offb 23.8; prep 25.9/26.0 vs 26.3/26.1 ms: no CPU saving visible. Long frames 1.0% vs 0.9%.
 Insight: on the scripted route (3.5-4.5k draws) the list threads are not the limit (prep ~26 ms of a 42 ms frame; the title's own two threads are): CPU-side wins of the list threads can only show in dense frames (6-10k draws), which that route barely has. Judge such changes by `prep` and by long frames, in a dense place, not by median fps on this route.
+
+## Open PRs of readmet3xt-lab/foxhound (10 commits cherry-picked cleanly: #472 #473 #525 #500 #533-536 #538) - NOT taken
+victory-pr.exe vs victory.exe, interleaved, median fps / prep ms: a 23.0/27.5, 23.2/25.6, 18.3/29.0, 16.9/28.9 ; b(PR) 21.8/29.1, 20.0/27.1, 19.8/27.5, 20.0/27.1. Means equal (20.35 vs 20.4); the scene's draws drifted (3.9k -> 5.8k) between runs, so nothing can be read from it. No gain shown for unreviewed code: left out. Conflicting: #460 #478 #527 #433 #537 #458 (the last one, 8 GB VRAM, worth doing by hand).
+## Adaptive LOD by frame time (VICTORY_LOD_ADAPT_MS=52, levels 1-3) DEPLOYED as victory.exe (tag good-2026-12-03b)
+Forced level 3 all run (ADAPT_MS=38) on the scripted route: median 24.9 (x2) vs 22.5/22.9 off, draws -10%, prep -1.5 ms. Backup of the build before: backup-2026-12-03-before-time-lod\.
