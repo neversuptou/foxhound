@@ -6053,6 +6053,11 @@ impl Shadow {
         }
     }
 
+    /// Census: where the copy is in title memory and how long (`VICTORY_LAND_CENSUS`).
+    pub(crate) fn census_key(&self) -> (u64, u64) {
+        (self.start, self.len)
+    }
+
     /// Whether shaders were ever declared to write it.
     pub(crate) fn written(&self) -> bool {
         self.written.load(Ordering::Acquire)

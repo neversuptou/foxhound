@@ -583,8 +583,62 @@ pub(crate) unsafe fn piece(
     notes: &mut Notes,
     copy: *const crate::shadow::Shadow,
 ) -> u64 {
+    if !census_on() {
+        // SAFETY: the caller's.
+        return unsafe { piece_at(title, now, held, parts, (take, beside_on()), notes, copy) };
+    }
+    let began = std::time::Instant::now();
     // SAFETY: the caller's.
-    unsafe { piece_at(title, now, held, parts, (take, beside_on()), notes, copy) }
+    let put = unsafe { piece_at(title, now, held, parts, (take, beside_on()), notes, copy) };
+    // SAFETY: the caller passes a live copy.
+    let key = unsafe { copy.as_ref() }.map_or((0, 0), crate::shadow::Shadow::census_key);
+    let asked: usize = parts.iter().map(|&(a, b)| b.saturating_sub(a)).sum();
+    let mut sites = SITES.lock().unwrap_or_else(|e| e.into_inner());
+    let e = sites.get_or_insert_default().entry(key).or_insert([0; 4]);
+    e[0] += 1;
+    e[1] += asked as u64;
+    e[2] += put;
+    e[3] += began.elapsed().as_nanos() as u64;
+    put
+}
+
+/// Census (`VICTORY_LAND_CENSUS=1`): per copy (start, length) in title memory: landings, bytes looked at, bytes put into title memory, nanoseconds.
+static SITES: Mutex<Option<std::collections::HashMap<(u64, u64), [u64; 4]>>> = Mutex::new(None);
+
+fn census_on() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_LAND_CENSUS").is_some_and(|v| v == "1"))
+}
+
+/// The census as a frame line: the ten copies that took the most time, per frame.
+pub(crate) fn census_line(frames: f64) -> Option<String> {
+    if !census_on() {
+        return None;
+    }
+    let mut taken = SITES.lock().unwrap_or_else(|e| e.into_inner()).take()?;
+    let mut v: Vec<((u64, u64), [u64; 4])> = taken.drain().collect();
+    v.sort_by_key(|(_, e)| std::cmp::Reverse(e[3]));
+    let total_ns: u64 = v.iter().map(|(_, e)| e[3]).sum();
+    let total_in: u64 = v.iter().map(|(_, e)| e[1]).sum();
+    let total_put: u64 = v.iter().map(|(_, e)| e[2]).sum();
+    let mut text = format!(
+        "landing of what shaders wrote, per frame (VICTORY_LAND_CENSUS): {} copies, {:.1} ms in all, {:.1} MB looked at, {:.2} MB put into title memory; top by time (start+len: landings, MB looked at, MB put, ms):",
+        v.len(),
+        total_ns as f64 / 1e6 / frames,
+        total_in as f64 / 1e6 / frames,
+        total_put as f64 / 1e6 / frames
+    );
+    for ((start, len), e) in v.iter().take(10) {
+        text.push_str(&format!(
+            " [{start:#x}+{:.2}M: {:.0}, {:.2}, {:.3}, {:.2}]",
+            *len as f64 / 1048576.0,
+            e[0] as f64 / frames,
+            e[1] as f64 / 1e6 / frames,
+            e[2] as f64 / 1e6 / frames,
+            e[3] as f64 / 1e6 / frames
+        ));
+    }
+    Some(text)
 }
 
 /// [`piece`], and whether a view of ours is looked for.

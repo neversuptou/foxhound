@@ -246,6 +246,9 @@ pub(crate) fn args_seen(dispatch: bool, arguments: u64, len: u64) {
 
 /// The frame line of the joining: per frame of the last `frames`.
 pub(crate) fn line(frames: f64) {
+    if let Some(text) = crate::land::census_line(frames) {
+        tracing::info!("{text}");
+    }
     let epochs = crate::host::epoch_sites_line(frames);
     if !epochs.is_empty() {
         tracing::info!("list epoch moved per frame by place (line:count): {epochs}");
