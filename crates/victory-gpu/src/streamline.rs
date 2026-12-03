@@ -352,20 +352,23 @@ static FG_RAISE: AtomicBool = AtomicBool::new(false);
 
 /// Frames shown for each rendered one with frame generation
 /// (`VICTORY_FRAMEGEN_FRAMES`, 2 to 6; 2 when unset): 3 to 6 are DLSS
-/// Multi Frame Generation, which RTX 50 cards offer. Asked for as frames to
-/// generate (one less), and no more than frame generation says it can (on a
-/// card or driver that reports fewer, that many).
-fn frames_to_generate(most: u32) -> u32 {
+/// Multi Frame Generation, which RTX 50 cards offer.
+pub(crate) fn framegen_frames_requested() -> u32 {
     static SHOWN: OnceLock<u32> = OnceLock::new();
-    let shown = *SHOWN.get_or_init(|| {
+    *SHOWN.get_or_init(|| {
         let shown = std::env::var("VICTORY_FRAMEGEN_FRAMES").ok().and_then(|v| v.trim().parse::<u32>().ok()).unwrap_or(2);
         if !(2..=6).contains(&shown) {
             tracing::warn!(shown, "VICTORY_FRAMEGEN_FRAMES: 2 to 6 frames shown for each rendered one; 2 is taken");
             return 2;
         }
         shown
-    });
-    (shown - 1).min(most.max(1))
+    })
+}
+
+/// Frames to ask DLSS Frame Generation to generate (one less than shown),
+/// bounded by what the card and driver report (`most`).
+fn frames_to_generate(most: u32) -> u32 {
+    (framegen_frames_requested() - 1).min(most.max(1))
 }
 
 /// Sets `marker` for `frame` on the title's thread unless it is set for that

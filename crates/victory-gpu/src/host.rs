@@ -182,9 +182,12 @@ pub(crate) fn vram_keep_below(budget: u64, used: u64, line: u64) -> (u64, u64) {
     }
     let step = budget / 100;
     let aim = line.saturating_sub(5 * step);
+    // Clamp the fast-eviction trigger below 100% of DXGI budget so small cards
+    // where `real_line` sits near 95–96% still wake up SHORT_MS before paging.
+    let short_at = line.saturating_add(5 * step).min(budget.saturating_sub(2 * step));
     if used < line.saturating_sub(2 * step) {
         (KEPT_MS, u64::MAX)
-    } else if used < line + 5 * step {
+    } else if used < short_at {
         (IDLE_MS, used.saturating_sub(aim))
     } else {
         (SHORT_MS, used.saturating_sub(aim))
@@ -14152,6 +14155,10 @@ mod batch {   // Batch::texture_due lives here; `mod tests` is already taken at 
         assert_eq!(vram_keep_below(100 * gib, 90 * gib, 93 * gib).0, 600_000);
         assert_eq!(vram_keep_below(100 * gib, 92 * gib, 93 * gib), (5_000, 4 * gib));
         assert_eq!(vram_keep_below(100 * gib, 99 * gib, 93 * gib), (1_500, 11 * gib));
+        // 8 GB card (7,142 MiB budget) with a 384 MiB real margin: fast eviction still triggers before 100%.
+        let budget_8g = 7_142u64 << 20;
+        let real_line_8g = budget_8g - (384u64 << 20);
+        assert_eq!(vram_keep_below(budget_8g, budget_8g - (100u64 << 20), real_line_8g).0, 1_500);
     }
 
     #[test]
