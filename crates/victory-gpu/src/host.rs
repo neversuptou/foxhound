@@ -8449,7 +8449,9 @@ impl HostList {
     /// Something changed in this list that bringing a draw's textures and
     /// buffers up to date depends on: a texture's state, a twin, what was
     /// refreshed.
+    #[track_caller]
     pub(crate) fn changed_something(&self) {
+        epoch_site(std::panic::Location::caller());
         self.epoch.store(next_epoch(), Ordering::Relaxed);
     }
 
@@ -9744,6 +9746,32 @@ impl HostList {
 }
 
 /// The numbers of [`HostList::epoch`].
+/// Census: how often each place moved a list's epoch (line of the call, count).
+static EPOCH_SITES: [(std::sync::atomic::AtomicU32, AtomicU64); 24] =
+    [const { (std::sync::atomic::AtomicU32::new(0), AtomicU64::new(0)) }; 24];
+
+fn epoch_site(at: &std::panic::Location<'_>) {
+    let key = at.line() + if at.file().ends_with("place.rs") { 100_000 } else { 0 };
+    for (k, n) in &EPOCH_SITES {
+        let have = k.load(Ordering::Relaxed);
+        if have == key || (have == 0 && k.compare_exchange(0, key, Ordering::Relaxed, Ordering::Relaxed).map_or_else(|now| now == key, |_| true)) {
+            n.fetch_add(1, Ordering::Relaxed);
+            return;
+        }
+    }
+}
+
+/// The epoch census, per frame, for the frame line of the indirect merge.
+pub(crate) fn epoch_sites_line(frames: f64) -> String {
+    let mut v: Vec<(u32, f64)> = EPOCH_SITES
+        .iter()
+        .map(|(k, n)| (k.load(Ordering::Relaxed), n.swap(0, Ordering::Relaxed) as f64 / frames))
+        .filter(|(k, n)| *k != 0 && *n > 0.0)
+        .collect();
+    v.sort_by(|a, b| b.1.total_cmp(&a.1));
+    v.iter().map(|(k, n)| format!("{k}:{n:.0}")).collect::<Vec<_>>().join(" ")
+}
+
 fn next_epoch() -> u64 {
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
     NEXT.fetch_add(1, Ordering::Relaxed)

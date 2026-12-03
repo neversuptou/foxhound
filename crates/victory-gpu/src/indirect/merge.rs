@@ -246,6 +246,10 @@ pub(crate) fn args_seen(dispatch: bool, arguments: u64, len: u64) {
 
 /// The frame line of the joining: per frame of the last `frames`.
 pub(crate) fn line(frames: f64) {
+    let epochs = crate::host::epoch_sites_line(frames);
+    if !epochs.is_empty() {
+        tracing::info!("list epoch moved per frame by place (line:count): {epochs}");
+    }
     if crate::root_args::on() {
         let [ca, cl, va, vl] = crate::root_args::take().map(|n| n as f64 / frames);
         tracing::info!("graphics root arguments per frame (VICTORY_ROOT_ARG_SKIP): constants {ca:.0} asked, {cl:.0} left out; views and tables {va:.0} asked, {vl:.0} left out");
