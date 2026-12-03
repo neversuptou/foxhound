@@ -11469,6 +11469,9 @@ fn chain_flags(tearing: bool) -> DXGI_SWAP_CHAIN_FLAG {
 /// many took over 50 and over 100 ms (a frame rate of 30 with every frame
 /// at 33 ms plays smoothly; one with frames of 20 and 80 ms stutters).
 /// Port of VIctory-NVIDIA 9fed897 (author shawn).
+/// When the last present was counted ([`coarse_ms`]; 0 before the first).
+pub(crate) static LAST_PRESENT_MS: AtomicU64 = AtomicU64::new(0);
+
 fn frame_times_line(intervals: &mut Vec<f32>) {
     if intervals.is_empty() {
         return;
@@ -11538,6 +11541,7 @@ impl Meter {
         {
             self.copy_stats_frames += 1;
         }
+        LAST_PRESENT_MS.store(coarse_ms(), Ordering::Relaxed);
         let now = std::time::Instant::now();
         self.intervals.push((now - self.last).as_secs_f32() * 1000.0);
         self.last = now;

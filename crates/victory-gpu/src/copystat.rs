@@ -1120,13 +1120,17 @@ static INSIDE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(
 /// in a submission, else 0 after a present until the first list call, 1 until
 /// the first submission, 2 behind it.
 pub(crate) fn phase() -> u32 {
-    if INSIDE.load(Relaxed) > 0 {
+    let phase = if INSIDE.load(Relaxed) > 0 {
         3
     } else if SUBMITTED_SINCE.load(Relaxed) {
         2
     } else {
         u32::from(RECORDED_SINCE.load(Relaxed))
-    }
+    };
+    // +8 while the frame being made has run over 80 ms (no present for that long): a profile
+    // (`VICTORY_PROFILE`) then tells what the threads do in the hitches apart from the rest.
+    let last = crate::host::LAST_PRESENT_MS.load(Relaxed);
+    if last != 0 && crate::host::coarse_ms().saturating_sub(last) > 80 { phase + 8 } else { phase }
 }
 
 /// The title calls its present (before our own copy to the window runs).
