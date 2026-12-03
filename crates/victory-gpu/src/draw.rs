@@ -5438,6 +5438,9 @@ impl State {
             why("mesh draws are switched off (VICTORY_MESH_TEST=skip)");
             return false;
         }
+        if max == 1 && count.is_none() {
+            crate::indirect::merge::args_seen(kind == DISPATCH, arguments, len);
+        }
         // One record without a count: clamped in a batch (`batches`).
         let batch = if batches() > 0 && max == 1 && count.is_none() {
             args.refresh(list, arguments, len);

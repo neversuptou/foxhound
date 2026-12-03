@@ -4436,6 +4436,7 @@ impl Shadow {
     /// before the submission (a copy per declared range and submission);
     /// a GPU-side dirty mask would save that if big ranges make it slow.
     pub(crate) fn gpu_writes(self: &Arc<Self>, list: &HostList, address: u64, len: u64) {
+        gpu_range_note(address, len);
         // In place the shaders write title memory itself: no snapshot, no
         // compare, nothing to copy back, and no wait on its account.
         // shortcut: another host copy of the same bytes (a title buffer
@@ -8178,4 +8179,30 @@ pub(crate) fn near(va: u64) -> String {
         ));
     }
     text
+}
+
+/// Title memory ranges that shaders were ever declared to write (start -> end), kept to tell, for the
+/// census of indirect arguments (`crate::indirect::merge::args_line`), buffers only the title's
+/// processor writes from those a shader may write.
+static GPU_RANGES: std::sync::RwLock<std::collections::BTreeMap<u64, u64>> =
+    std::sync::RwLock::new(std::collections::BTreeMap::new());
+
+fn gpu_range_note(address: u64, len: u64) {
+    let end = address.saturating_add(len.max(1));
+    {
+        let map = GPU_RANGES.read().unwrap_or_else(|e| e.into_inner());
+        if map.range(..=address).next_back().is_some_and(|(_, &e)| e >= end) {
+            return;
+        }
+    }
+    let mut map = GPU_RANGES.write().unwrap_or_else(|e| e.into_inner());
+    let e = map.entry(address).or_insert(end);
+    *e = (*e).max(end);
+}
+
+/// Whether shaders were ever declared to write any of `[address, address + len)`.
+pub(crate) fn gpu_ever_wrote(address: u64, len: u64) -> bool {
+    let end = address.saturating_add(len.max(1));
+    let map = GPU_RANGES.read().unwrap_or_else(|e| e.into_inner());
+    map.range(..end).rev().take(64).any(|(_, &e)| e > address)
 }

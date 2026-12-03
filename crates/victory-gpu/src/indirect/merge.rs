@@ -234,8 +234,24 @@ pub(crate) fn count(verdict: Verdict, joined: bool) {
     }
 }
 
+/// Indirect executions of one record without a count, by what writes their arguments: draws and
+/// mesh draws by the title's processor only / by shaders too, then dispatches likewise.
+static ARGS: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
+
+/// An execution of one record without a count, its arguments at `arguments`.
+pub(crate) fn args_seen(dispatch: bool, arguments: u64, len: u64) {
+    let gpu = crate::shadow::gpu_ever_wrote(arguments, len);
+    ARGS[usize::from(dispatch) * 2 + usize::from(gpu)].fetch_add(1, Ordering::Relaxed);
+}
+
 /// The frame line of the joining: per frame of the last `frames`.
 pub(crate) fn line(frames: f64) {
+    let [dc, dg, pc, pg] = std::array::from_fn::<f64, 4, _>(|i| ARGS[i].swap(0, Ordering::Relaxed) as f64 / frames);
+    if dc + dg + pc + pg > 0.0 {
+        tracing::info!(
+            "indirect arguments of one record, per frame: draws {dc:.0} written by the title's processor only, {dg:.0} by              shaders too; dispatches {pc:.0} by the processor only, {pg:.0} by shaders too"
+        );
+    }
     let [joins, first, between, counted, alone, differs, clamped, rebound, constants, unsettled, apart, joined] =
         std::array::from_fn::<f64, 12, _>(|i| COUNTS[i].swap(0, Ordering::Relaxed) as f64 / frames);
     let all = joins + first + between + counted + alone + differs + clamped + rebound + constants + unsettled + apart;
