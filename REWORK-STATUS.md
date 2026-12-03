@@ -209,3 +209,9 @@ Launcher: extra with LOD .5 / cull 1 gave 16 fps ("7 fps" report was a cold exe 
 ## Census of indirect arguments (victory-cpus.exe, commit "census: ...")
 Executions of one record without a count, per frame: draws 23 args written by the title's processor only, 3733 by shaders too; dispatches 1 / 291.
 Verdict: replacing ExecuteIndirect with direct draws is closed (the title builds its draws on the card, CPU cannot read the arguments). What remains is bindless draw-merging (multi-day). The run's fps (17-18) is not comparable (the user's game ran at the same time).
+
+## Frame-scoped list view cache (Darner 15fe2f90e idea, VICTORY_LIST_VIEWS_FRAME=1, off by default) - REJECTED
+Census (list thread): off 27.8k asks served / 31.0k views made / 18.1k dropped per frame; on 44.1k served (+16k) but 33.5k made still.
+fps (median/min), same exe, interleaved: off 18.5/7.1, 20.0/11.8; on 16.4/7.5, 18.8/8.5. No gain, maybe -1..2.
+Why: the misses that stay are mostly constant buffers (never cached: their bytes are copied per draw: scratch_held + defer_constants), not views. Next target if any: the constant-buffer path in State::tables (Darner's "direct dynamic CBV").
+Other forks' perf commits (xmem/ReVIctory/Darner/NVIctory) do not cherry-pick onto our base: conflicts in draw/host/shadow/watch/descriptor; candidates list: runs/upstream_candidates_2026-12-03.txt.
