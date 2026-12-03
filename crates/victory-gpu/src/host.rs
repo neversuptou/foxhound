@@ -11515,6 +11515,14 @@ pub(crate) static LAST_PRESENT_MS: AtomicU64 = AtomicU64::new(0);
 static FRAME_DRAWS_X10: AtomicU64 = AtomicU64::new(0);
 static FRAME_DRAWS_SEEN: AtomicU64 = AtomicU64::new(0);
 
+/// The interval between presents, smoothed over the last frames, ms times ten (a gap over 200 ms is a load, not counted).
+static FRAME_MS_X10: AtomicU64 = AtomicU64::new(0);
+
+/// How long a frame takes now, ms, over the last few frames.
+pub fn frame_ms() -> f32 {
+    FRAME_MS_X10.load(Ordering::Relaxed) as f32 / 10.0
+}
+
 /// Draws a frame over the last few frames (what the translating threads' load follows).
 pub fn frame_draws() -> f32 {
     FRAME_DRAWS_X10.load(Ordering::Relaxed) as f32 / 10.0
@@ -11602,6 +11610,14 @@ impl Meter {
         }
         let now = std::time::Instant::now();
         self.intervals.push((now - self.last).as_secs_f32() * 1000.0);
+        {
+            let ms = (now - self.last).as_secs_f64() * 1000.0;
+            if ms < 200.0 {
+                let avg = FRAME_MS_X10.load(Ordering::Relaxed) as f64;
+                let now_x10 = ms * 10.0;
+                FRAME_MS_X10.store((if avg == 0.0 { now_x10 } else { avg * 0.9 + now_x10 * 0.1 }) as u64, Ordering::Relaxed);
+            }
+        }
         self.last = now;
         let elapsed = self.since.elapsed();
         if elapsed < std::time::Duration::from_secs(1) {

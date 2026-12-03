@@ -334,6 +334,7 @@ pub fn run(
         #[cfg(windows)]
         {
             victory_loader::detail::adapt_draws_source(victory_hle::frame_draws);
+            victory_loader::detail::adapt_ms_source(victory_hle::frame_ms);
             // SAFETY: as above.
             unsafe { victory_loader::detail::apply_asked(image.base(), size) };
         }

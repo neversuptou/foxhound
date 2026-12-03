@@ -410,6 +410,14 @@ pub(crate) fn asked_vehicle_lod_bias() -> Option<f32> {
 /// Where the draws a frame come from (set by the title's runner before [`apply_asked`]).
 static DRAWS: std::sync::OnceLock<fn() -> f32> = std::sync::OnceLock::new();
 
+/// Where the frame time comes from.
+static MS: std::sync::OnceLock<fn() -> f32> = std::sync::OnceLock::new();
+
+/// Tells [`hold`] where to read the frame time from (`VICTORY_LOD_ADAPT`).
+pub fn adapt_ms_source(source: fn() -> f32) {
+    let _ = MS.set(source);
+}
+
 /// Tells [`hold`] where to read the draws a frame from (`VICTORY_LOD_ADAPT`).
 pub fn adapt_draws_source(source: fn() -> f32) {
     let _ = DRAWS.set(source);
@@ -433,12 +441,12 @@ fn adapt_levels() -> Option<(f32, f32)> {
 /// The value of a held global at an adaptive level: the LOD scale and distance lower, the cull higher, never
 /// past what was asked.
 fn at_level(offset: usize, asked: f32, level: u32) -> f32 {
-    const LOD: [f32; 2] = [0.08, 0.05];
-    const CULL: [f32; 2] = [9.0, 13.0];
+    const LOD: [f32; 3] = [0.08, 0.05, 0.04];
+    const CULL: [f32; 3] = [9.0, 13.0, 16.0];
     if level == 0 {
         return asked;
     }
-    let i = (level as usize - 1).min(1);
+    let i = (level as usize - 1).min(2);
     match offset {
         LOD_SCALE_GLOBAL => asked.min(LOD[i]),
         LOD_METRES_GLOBAL => asked.min(LOD[i] * 950.0 + 50.0),
@@ -463,17 +471,24 @@ fn hold(base: usize, held: Vec<(usize, f32)>) {
                 std::thread::sleep(std::time::Duration::from_millis(if adapt.is_some() { 250 } else { 500 }));
                 if let (Some((hi1, hi2)), Some(source)) = (adapt, DRAWS.get()) {
                     let d = source();
-                    let wanted = if d > hi2 { 2 } else if d > hi1 { 1 } else { 0 };
+                    // Also by the time a frame takes: over `VICTORY_LOD_ADAPT_MS` (52 ms: some 19 fps) a step,
+                    // over 1.15 times that two, over 1.45 times three; the picture is made lighter until the
+                    // slowest frames come under 20 fps's 50 ms.
+                    let ms = MS.get().map_or(0.0, |m| m());
+                    let target: f32 = std::env::var("VICTORY_LOD_ADAPT_MS").ok().and_then(|v| v.parse().ok()).unwrap_or(52.0);
+                    let by_time = if ms > target * 1.45 { 3 } else if ms > target * 1.15 { 2 } else if ms > target { 1 } else { 0 };
+                    let by_draws = if d > hi2 { 2 } else if d > hi1 { 1 } else { 0 };
+                    let wanted = by_time.max(by_draws);
                     let before = level;
                     if wanted > level {
                         level = wanted;
                         calm_since = None;
                     } else if wanted < level {
-                        // Down only when the draws are well under the line of the level held.
-                        let line = if level == 2 { hi2 } else { hi1 };
-                        if d < line * 0.8 {
+                        // Down only when the draws and the frame time are well under the lines of the level held.
+                        let line = if level >= 2 { hi2 } else { hi1 };
+                        if d < line * 0.8 && (ms == 0.0 || ms < target * 0.9) {
                             let since = *calm_since.get_or_insert_with(std::time::Instant::now);
-                            if since.elapsed() >= std::time::Duration::from_secs(4) {
+                            if since.elapsed() >= std::time::Duration::from_secs(6) {
                                 level -= 1;
                                 calm_since = None;
                             }
@@ -485,7 +500,7 @@ fn hold(base: usize, held: Vec<(usize, f32)>) {
                     }
                     if level != before && changes < 60 {
                         changes += 1;
-                        tracing::info!(level, draws = d, "detail: adaptive LOD level");
+                        tracing::info!(level, draws = d, ms, "detail: adaptive LOD level");
                     }
                 }
                 for &(offset, asked) in &held {

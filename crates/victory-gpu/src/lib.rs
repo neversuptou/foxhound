@@ -112,6 +112,7 @@ mod texback;
 
 #[cfg(windows)]
 pub use host::frame_draws;
+pub use host::frame_ms;
 pub use host::on_failure;
 
 /// Whether `switch` is on now, if it is one of those `VICTORY_AB` turns on and
