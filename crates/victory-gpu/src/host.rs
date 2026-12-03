@@ -11618,7 +11618,8 @@ impl Meter {
             if ms < 200.0 {
                 let avg = FRAME_MS_X10.load(Ordering::Relaxed) as f64;
                 let now_x10 = ms * 10.0;
-                FRAME_MS_X10.store((if avg == 0.0 { now_x10 } else { avg * 0.9 + now_x10 * 0.1 }) as u64, Ordering::Relaxed);
+                // (A fifth of the newest frame: the average follows in some five frames, a quarter of a second.)
+                FRAME_MS_X10.store((if avg == 0.0 { now_x10 } else { avg * 0.8 + now_x10 * 0.2 }) as u64, Ordering::Relaxed);
             }
         }
         self.last = now;

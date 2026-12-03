@@ -468,7 +468,7 @@ fn hold(base: usize, held: Vec<(usize, f32)>) {
                 tracing::info!(draws1 = a, draws2 = b, "detail: LOD and cull follow the draws a frame (VICTORY_LOD_ADAPT)");
             }
             loop {
-                std::thread::sleep(std::time::Duration::from_millis(if adapt.is_some() { 250 } else { 500 }));
+                std::thread::sleep(std::time::Duration::from_millis(if adapt.is_some() { 125 } else { 500 }));
                 if let (Some((hi1, hi2)), Some(source)) = (adapt, DRAWS.get()) {
                     let d = source();
                     // Also by the time a frame takes: over `VICTORY_LOD_ADAPT_MS` (52 ms: some 19 fps) a step,
