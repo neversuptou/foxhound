@@ -221,3 +221,7 @@ Log: a 147 ms frame had only 26 ms preparing, 5.8 GPU, 11.5 copy-back; 0 pipelin
 Profile in the hitches: both list threads 100% busy in State::bind (76-82%), execute_indirect 60-68% (46% in normal frames), make_listed_into 24-27%, shadow::lookup 13-18%. CPU-bound on the list threads, not waiting.
 shadow::lookup: the per-thread find memory is not the problem: map changes 0-2 a frame, and 4096 vs 65536 slots left the through-the-map asks at 26-27k a frame (the rest are asks that are never remembered, e.g. outside title buffers). fps no better (b16 21.3-23.8 vs b12 24.0-24.6). VICTORY_FOUND_BITS stays at 12.
 Only lever left for the hitches: fewer draws in dense frames (adaptive LOD / small cull from draws a frame). Needs the user's yes: the pop it adds.
+
+## ROOT_ARG_SKIP (Darner f08e807b6, rewritten) - REJECTED (off by default)
+Per frame: constants 5232 asked / 252 left out (5%), views+tables 3059 / 751 (24%). fps (median/min): on 22.4/3.0, 22.4/11.4; off2 24.0/6.9. No gain.
+ReVIctory's Nov 26-27 list-thread chain (DRAW_MEMO a2ab1544c, TABLE_TEMPLATES c6bccecbe, LIST_HOLDS, LIST_VIEWS_OWNED, DYNAMIC_LANES, FOUND_SCOPED) does not cherry-pick: all 11 conflict, they rest on their own port_descriptors/port_cbv/holds design.
