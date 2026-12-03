@@ -1912,7 +1912,7 @@ mod difference_tests {
 }
 
 /// The unit shader writes are looked for and put back in.
-const PIECE: usize = 64 << 10;
+const PIECE: usize = 16 << 10;
 
 /// Calls `f` with `[from, to)` cut at multiples of [`PIECE`].
 fn for_pieces_of(from: usize, to: usize, mut f: impl FnMut(usize, usize)) {
