@@ -215,3 +215,9 @@ Census (list thread): off 27.8k asks served / 31.0k views made / 18.1k dropped p
 fps (median/min), same exe, interleaved: off 18.5/7.1, 20.0/11.8; on 16.4/7.5, 18.8/8.5. No gain, maybe -1..2.
 Why: the misses that stay are mostly constant buffers (never cached: their bytes are copied per draw: scratch_held + defer_constants), not views. Next target if any: the constant-buffer path in State::tables (Darner's "direct dynamic CBV").
 Other forks' perf commits (xmem/ReVIctory/Darner/NVIctory) do not cherry-pick onto our base: conflicts in draw/host/shadow/watch/descriptor; candidates list: runs/upstream_candidates_2026-12-03.txt.
+
+## Hitches in the spawn house (user's PLAY.cmd run 05:06-05:10; hitch profile runs/hp2_hp, VICTORY_PROFILE phase +8 = no present for 80 ms)
+Log: a 147 ms frame had only 26 ms preparing, 5.8 GPU, 11.5 copy-back; 0 pipelines being made; dips follow draws/frame (6-10k draws -> 6.8-14 fps, 2.7k -> 23-24).
+Profile in the hitches: both list threads 100% busy in State::bind (76-82%), execute_indirect 60-68% (46% in normal frames), make_listed_into 24-27%, shadow::lookup 13-18%. CPU-bound on the list threads, not waiting.
+shadow::lookup: the per-thread find memory is not the problem: map changes 0-2 a frame, and 4096 vs 65536 slots left the through-the-map asks at 26-27k a frame (the rest are asks that are never remembered, e.g. outside title buffers). fps no better (b16 21.3-23.8 vs b12 24.0-24.6). VICTORY_FOUND_BITS stays at 12.
+Only lever left for the hitches: fewer draws in dense frames (adaptive LOD / small cull from draws a frame). Needs the user's yes: the pop it adds.
