@@ -6569,7 +6569,12 @@ pub(crate) fn changes() -> u64 {
 pub(crate) static FIND_COUNTS: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
 
 /// Answers a thread remembers.
-const FOUND_MOST: usize = 4096;
+fn found_most() -> usize {
+    static N: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    // 2^12 by default; `VICTORY_FOUND_BITS` (8..22) for a bigger one: some 4,000 draws a frame each ask for
+    // arguments of their own, and the views too, more than 4,096 slots hold.
+    *N.get_or_init(|| 1usize << std::env::var("VICTORY_FOUND_BITS").ok().and_then(|v| v.parse::<u32>().ok()).filter(|b| (8..=22).contains(b)).unwrap_or(12))
+}
 
 /// An ask (address, bytes), the count of changes it was answered at, and the
 /// answer.
@@ -6591,7 +6596,7 @@ fn quick_find() -> bool {
 #[inline]
 fn found_at(address: u64, len: u64) -> usize {
     let h = (address ^ len.rotate_left(32)).wrapping_mul(0x9E37_79B9_7F4A_7C15);
-    (h >> 52) as usize & (FOUND_MOST - 1)
+    (h >> 40) as usize & (found_most() - 1)
 }
 
 /// What this thread remembers of an ask, if nothing changed since.
@@ -6613,7 +6618,7 @@ fn remember(address: u64, len: u64, changed: u64, shadow: &Arc<Shadow>) {
     FOUND.with(|f| {
         let mut f = f.borrow_mut();
         if f.is_empty() {
-            f.resize_with(FOUND_MOST, || (0, 0, 0, std::sync::Weak::new()));
+            f.resize_with(found_most(), || (0, 0, 0, std::sync::Weak::new()));
         }
         f[found_at(address, len)] = (address, len, changed, Arc::downgrade(shadow));
     });
