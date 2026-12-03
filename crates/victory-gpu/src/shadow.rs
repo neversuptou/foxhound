@@ -6560,6 +6560,11 @@ fn buffers() -> std::sync::RwLockWriteGuard<'static, BTreeMap<(u64, usize), Entr
 /// How often [`BUFFERS`] was taken to be changed.
 static BUFFERS_CHANGED: AtomicU64 = AtomicU64::new(1);
 
+/// How many times the map of title buffers changed (a view over a copy found before it may be stale).
+pub(crate) fn changes() -> u64 {
+    BUFFERS_CHANGED.load(Ordering::SeqCst)
+}
+
 /// Answers a thread remembers.
 const FOUND_MOST: usize = 4096;
 

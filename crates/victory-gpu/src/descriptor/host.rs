@@ -4018,7 +4018,21 @@ impl HostHeap {
                 *views = Some(ListViews::new()?);
             }
             let views = views.as_mut()?;
-            if views.recording != recording {
+            if list_views_frame() {
+                // The views one list made serve the lists after it in the same frame, as long as the map of
+                // title buffers stands (a view over a copy that was replaced would show the old one).
+                let (frame, changes) = (crate::frame::current(), crate::shadow::changes());
+                if views.frame != frame
+                    || views.changes != changes
+                    || 2 * views.made.len() as u32 + 2 >= ListViews::SLOTS
+                {
+                    LV_COUNTS[2].fetch_add(views.made.len() as u64, std::sync::atomic::Ordering::Relaxed);
+                    views.frame = frame;
+                    views.changes = changes;
+                    views.made.clear();
+                }
+                views.recording = recording;
+            } else if views.recording != recording {
                 views.recording = recording;
                 LV_COUNTS[2].fetch_add(views.made.len() as u64, std::sync::atomic::Ordering::Relaxed);
                 views.made.clear();
@@ -4046,8 +4060,15 @@ impl HostHeap {
                 if let Some(old) = self.replace_kept_ref(index, made.kept.as_ref()) {
                     batch.retired.push(old);
                 }
-                let view = need_view(made.listed).then(|| made.view.clone());
-                (made.listed, view)
+                let mut listed = made.listed;
+                if listed.ready_recording != recording {
+                    // What an earlier list knew of the view is not this list's.
+                    listed.ready = (0, 0, false);
+                    listed.tabled = None;
+                    listed.ready_recording = recording;
+                }
+                let view = need_view(listed).then(|| made.view.clone());
+                (listed, view)
             };
             if let Some(made) = views.made.get(&words) {
                 LV_COUNTS[0].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -4068,6 +4089,7 @@ impl HostHeap {
                 texture: is_texture_view(&view),
                 ready: (0, 0, false),
                 tabled: None,
+                ready_recording: recording,
             };
             let entry = ListView { view, at, twin, stride_word, kept, listed };
             let result = emit(&entry, views);
@@ -7890,6 +7912,8 @@ pub(crate) struct Listed {
     pub(crate) ready: (u64, usize, bool),
     /// The title's slot last noted for it, and whether the draw read it.
     pub(crate) tabled: Option<(u32, bool)>,
+    /// The recording `ready` and `tabled` are of (a view kept for the frame serves several lists).
+    ready_recording: u64,
 }
 
 struct ListView {
@@ -7912,11 +7936,21 @@ struct ListView {
 /// frame waits for last (timeline waits-2: 24 of 65 ms). Here a list makes a
 /// view once, as it makes a table once (`crate::draw::State::tables`), and
 /// copies its descriptor.
+/// `VICTORY_LIST_VIEWS_FRAME=1` (off by default): the views a list made stay for the lists after it in the same
+/// frame, as Darner's 15fe2f90e does (it clears them at a new frame, a changed map of title buffers or a full cache).
+fn list_views_frame() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_LIST_VIEWS_FRAME").is_some_and(|v| v == "1"))
+}
+
 /// Census of the per-list view cache: asks served from it, views made, views dropped when a list ended.
 pub(crate) static LV_COUNTS: [std::sync::atomic::AtomicU64; 3] = [const { std::sync::atomic::AtomicU64::new(0) }; 3];
 
 struct ListViews {
     recording: u64,
+    /// The frame and the map of title buffers `made` was made under (`VICTORY_LIST_VIEWS_FRAME=1`).
+    frame: u64,
+    changes: u64,
     heap: ID3D12DescriptorHeap,
     step: usize,
     start: usize,
@@ -7924,7 +7958,7 @@ struct ListViews {
 }
 
 impl ListViews {
-    const SLOTS: u32 = 8192;
+    const SLOTS: u32 = 32768;
 
     fn new() -> Option<ListViews> {
         let host = host()?;
@@ -7940,7 +7974,7 @@ impl ListViews {
                 .ok()?;
             let step = host.device.GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV) as usize;
             let start = heap.GetCPUDescriptorHandleForHeapStart().ptr;
-            Some(ListViews { recording: 0, heap, step, start, made: Default::default() })
+            Some(ListViews { recording: 0, frame: 0, changes: 0, heap, step, start, made: Default::default() })
         }
     }
 
