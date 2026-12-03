@@ -237,3 +237,9 @@ Run-order effect to remember: draws/frame of an identical config fall by 30% ove
 Epoch moved ~3000 times a frame: transition_copy first note of a texture 1950, a real state change 600, reset 430 (host.rs places by line).
 With the first-note bump off: ~1000 a frame, but fps median ona 23.4, onb 23.1 vs offa 24.2, offb 23.8; prep 25.9/26.0 vs 26.3/26.1 ms: no CPU saving visible. Long frames 1.0% vs 0.9%.
 Insight: on the scripted route (3.5-4.5k draws) the list threads are not the limit (prep ~26 ms of a 42 ms frame; the title's own two threads are): CPU-side wins of the list threads can only show in dense frames (6-10k draws), which that route barely has. Judge such changes by `prep` and by long frames, in a dense place, not by median fps on this route.
+
+## VRAM tier of foxhound PR #458 (victory-vram.exe, ported by hand; the framegen-reserve part does not exist in this base) - NOT taken
+margin 256 / 384 / 512 MB on the scripted route: median 21.1 / 22.4,21.9,22.4 / 22.8, no-room events 26 / 27-33 / 25, >100 ms 1.1% / 1.0-1.2% / 0.7%: noise. User's PLAY-TEST run 10:47 (85 s): median 19.3, min 8.6, >100 ms 4.9%, no-room 93 (before: 103): no help.
+In that run's 9 fps dip: the card 38% busy, "the rest while the title had not submitted" = the title's own threads, not our list threads, not the draws (LOD level 3 was on).
+## OUR_CPUS on the main build (victory-main.exe)
+base 17.7/16.9/16.8 (min 9.7-10.2), OUR_CPUS=2-11 13.4/15.3 (min 0.2/1.0, worse), 4-11 17.9 and see c4b. Not taken.
