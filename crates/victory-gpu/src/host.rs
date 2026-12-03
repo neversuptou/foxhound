@@ -8548,7 +8548,12 @@ impl HostList {
             (before != wanted).then_some((texture, before))
         } else {
             states.insert(key, (wanted, wanted, copy.clone()));
-            self.changed_something();
+            // A texture noted for the first time in the list changes no state (the list takes it as it
+            // wants it), so nothing a draw's readiness was found by is different: with
+            // `VICTORY_EPOCH_FIRST_TOUCH=0` the epoch moves for it all the same (2,000 times a frame).
+            if !epoch_first_touch_skipped() {
+                self.changed_something();
+            }
             None
         }
     }
@@ -9770,6 +9775,12 @@ pub(crate) fn epoch_sites_line(frames: f64) -> String {
         .collect();
     v.sort_by(|a, b| b.1.total_cmp(&a.1));
     v.iter().map(|(k, n)| format!("{k}:{n:.0}")).collect::<Vec<_>>().join(" ")
+}
+
+/// Whether a texture's first note in a list leaves the epoch alone (`VICTORY_EPOCH_FIRST_TOUCH=1`: yes; off by default).
+fn epoch_first_touch_skipped() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_EPOCH_FIRST_TOUCH").is_some_and(|v| v == "1"))
 }
 
 fn next_epoch() -> u64 {
