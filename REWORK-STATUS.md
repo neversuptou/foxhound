@@ -243,3 +243,6 @@ margin 256 / 384 / 512 MB on the scripted route: median 21.1 / 22.4,21.9,22.4 / 
 In that run's 9 fps dip: the card 38% busy, "the rest while the title had not submitted" = the title's own threads, not our list threads, not the draws (LOD level 3 was on).
 ## OUR_CPUS on the main build (victory-main.exe)
 base 17.7/16.9/16.8 (min 9.7-10.2), OUR_CPUS=2-11 13.4/15.3 (min 0.2/1.0, worse), 4-11 17.9 and see c4b. Not taken.
+
+## User's PLAY.cmd run 11:24 on the deployed main build (batch8: adaptive LOD by draws and frame time + ROOT_ARG_SKIP)
+51 samples: median 20.5, avg 20.1, min without load 15.0, none under 15 fps, frames over 100 ms 1.2%, longest frame 388 ms (05:10 stock settings: 6.8 / 5.1% / 3333 ms). LOD level 3 only at world entry (10k draws, 76 ms) and once at 11:28:32. No-room events 212. Tagged good-2026-12-03c.
