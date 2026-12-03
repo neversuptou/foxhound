@@ -225,3 +225,10 @@ Only lever left for the hitches: fewer draws in dense frames (adaptive LOD / sma
 ## ROOT_ARG_SKIP (Darner f08e807b6, rewritten) - REJECTED (off by default)
 Per frame: constants 5232 asked / 252 left out (5%), views+tables 3059 / 751 (24%). fps (median/min): on 22.4/3.0, 22.4/11.4; off2 24.0/6.9. No gain.
 ReVIctory's Nov 26-27 list-thread chain (DRAW_MEMO a2ab1544c, TABLE_TEMPLATES c6bccecbe, LIST_HOLDS, LIST_VIEWS_OWNED, DYNAMIC_LANES, FOUND_SCOPED) does not cherry-pick: all 11 conflict, they rest on their own port_descriptors/port_cbv/holds design.
+
+## Adaptive LOD (VICTORY_LOD_ADAPT=1) - DEPLOYED 2026-12-03 with VICTORY_ROOT_ARG_SKIP=1 (PLAY.cmd, launcher.ini); tag good-2026-12-03
+User's run in the spawn house: frames over 100 ms 1.7% (was 5.1% with the stock settings, 5.2% on the 0.8.2 stock); the level went 1->2 at 8.3k draws and back after 14 s. Median unchanged (19.6): it works only in the dense frames. Backup of the build before: backup-2026-12-03-adaptive-prev\.
+
+## Shadow / volumetric / foliage switches (xmem 95966c70d, patched onto detail.rs, off by default)
+A/B on the scripted route, each pair twice in a row to stand out the warm-up order effect: cascades=2 23.4/23.9 (3.8k draws), base 22.7/22.4 (4.6-4.7k) and 24.2/23.8 (4.3k/4.0k), grass+extras shadows off 22.9/22.6 (4.4k). cascades=3: 16.7 (worse). No stable gain, and the picture loses shadows: not switched on.
+Run-order effect to remember: draws/frame of an identical config fall by 30% over successive runs (warm-up); compare only pairs run back to back.
