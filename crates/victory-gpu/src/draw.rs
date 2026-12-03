@@ -558,6 +558,8 @@ pub(crate) struct State {
     host_pipeline: usize,
     /// Graphics, compute.
     host_roots: [usize; 2],
+    /// The graphics root arguments the host list holds ([`crate::root_args`]).
+    root_args: crate::root_args::RootArgs,
     host_heaps: [usize; 2],
     host_heaps_set: bool,
     /// Tables made afresh in this list: (table, slot count, contents) → first
@@ -1453,6 +1455,7 @@ impl State {
         self.user.clear();
         self.ambient_tables.clear();
         self.host_pipeline = 0;
+        self.root_args.clear();
         self.host_roots = [0; 2];
         self.host_heaps = [0; 2];
         self.host_heaps_set = false;
@@ -1502,6 +1505,16 @@ impl State {
 
     /// The title changed (`changed`) what the next draw or dispatch binds:
     /// root constants ([`CONSTANTS`]) or the rest ([`OTHERS`]).
+    /// Whether graphics root constants must be set on the host list ([`crate::root_args`]).
+    fn arg_constants(&mut self, param: u32, values: &[u32]) -> bool {
+        !crate::root_args::on() || self.root_args.constants(param, values)
+    }
+
+    /// Whether a graphics root view (or table) must be set on the host list.
+    fn arg_view(&mut self, param: u32, kind: crate::root_args::Kind, value: u64) -> bool {
+        !crate::root_args::on() || self.root_args.view(param, kind, value)
+    }
+
     fn rebound(&mut self, what: usize, changed: bool) {
         self.rebinds[what] += u64::from(changed);
     }
@@ -1735,6 +1748,7 @@ impl State {
     /// the targets (a descriptor rewritten in between names another view).
     pub(crate) fn replay(&mut self, list: &HostList) {
         self.host_pipeline = 0;
+        self.root_args.clear();
         self.host_roots = [0; 2];
         self.host_heaps = [0; 2];
         self.host_heaps_set = false;
@@ -2098,6 +2112,9 @@ impl State {
                     l.SetGraphicsRootSignature(&p.root);
                 }
             }
+            if !compute {
+                self.root_args.clear();
+            }
             self.host_roots[usize::from(compute)] = root;
         }
         // By host object: a title pipeline released and another made at its
@@ -2180,7 +2197,7 @@ impl State {
                 unsafe {
                     if compute {
                         l.SetComputeRoot32BitConstants(param, dwords, values.as_ptr().cast(), 0);
-                    } else {
+                    } else if self.arg_constants(param, values) {
                         l.SetGraphicsRoot32BitConstants(param, dwords, values.as_ptr().cast(), 0);
                     }
                 }
@@ -2195,7 +2212,7 @@ impl State {
                             unsafe {
                                 if compute {
                                     l.SetComputeRootShaderResourceView(param, m.directory);
-                                } else {
+                                } else if self.arg_view(param, crate::root_args::Kind::Srv, m.directory) {
                                     l.SetGraphicsRootShaderResourceView(param, m.directory);
                                 }
                             }
@@ -2211,7 +2228,7 @@ impl State {
                             Some(gpu) => unsafe {
                                 if compute {
                                     l.SetComputeRootShaderResourceView(param, gpu);
-                                } else {
+                                } else if self.arg_view(param, crate::root_args::Kind::Srv, gpu) {
                                     l.SetGraphicsRootShaderResourceView(param, gpu);
                                 }
                             },
@@ -2229,7 +2246,7 @@ impl State {
                             Some(gpu) => unsafe {
                                 if compute {
                                     l.SetComputeRootShaderResourceView(param, gpu);
-                                } else {
+                                } else if self.arg_view(param, crate::root_args::Kind::Srv, gpu) {
                                     l.SetGraphicsRootShaderResourceView(param, gpu);
                                 }
                             },
@@ -2274,8 +2291,16 @@ impl State {
                     // SAFETY: an open list; the address is in live memory.
                     unsafe {
                         match (compute, srv) {
-                            (false, false) => l.SetGraphicsRootConstantBufferView(param, gpu),
-                            (false, true) => l.SetGraphicsRootShaderResourceView(param, gpu),
+                            (false, false) => {
+                                if self.arg_view(param, crate::root_args::Kind::Cbv, gpu) {
+                                    l.SetGraphicsRootConstantBufferView(param, gpu)
+                                }
+                            }
+                            (false, true) => {
+                                if self.arg_view(param, crate::root_args::Kind::Srv, gpu) {
+                                    l.SetGraphicsRootShaderResourceView(param, gpu)
+                                }
+                            }
                             (true, false) => l.SetComputeRootConstantBufferView(param, gpu),
                             (true, true) => l.SetComputeRootShaderResourceView(param, gpu),
                         }
@@ -2291,7 +2316,7 @@ impl State {
                         unsafe {
                             if compute {
                                 l.SetComputeRootUnorderedAccessView(param, m.faults);
-                            } else {
+                            } else if self.arg_view(param, crate::root_args::Kind::Uav, m.faults) {
                                 l.SetGraphicsRootUnorderedAccessView(param, m.faults);
                             }
                         }
@@ -2378,7 +2403,7 @@ impl State {
             unsafe {
                 if compute {
                     list.list.SetComputeRootUnorderedAccessView(param, gpu);
-                } else {
+                } else if self.arg_view(param, crate::root_args::Kind::Uav, gpu) {
                     list.list.SetGraphicsRootUnorderedAccessView(param, gpu);
                 }
             }
@@ -2431,7 +2456,7 @@ impl State {
         unsafe {
             if compute {
                 list.list.SetComputeRootDescriptorTable(param, handle);
-            } else {
+            } else if self.arg_view(param, crate::root_args::Kind::Table, handle.ptr) {
                 list.list.SetGraphicsRootDescriptorTable(param, handle);
             }
         }
@@ -2517,7 +2542,7 @@ impl State {
         unsafe {
             if compute {
                 list.list.SetComputeRootDescriptorTable(param, handle);
-            } else {
+            } else if self.arg_view(param, crate::root_args::Kind::Table, handle.ptr) {
                 list.list.SetGraphicsRootDescriptorTable(param, handle);
             }
         }
@@ -3956,6 +3981,7 @@ impl State {
             && self.ambient(list, p, role)
         {
             self.host_pipeline = 0;
+        self.root_args.clear();
             self.host_roots[1] = 0;
         }
     }
@@ -5341,6 +5367,7 @@ impl State {
         unsettle_indirect(list);
         let (mut table, scratch) = crate::indirect::open_batch(list, (id, &args.buffer), &argument_copies(args))?;
         self.host_pipeline = 0;
+        self.root_args.clear();
         self.host_roots[1] = 0;
         let at = table.place(id, offset, kind)?;
         self.batch = Some(Batch { table, scratch: scratch.clone(), wrote: false });
@@ -5522,6 +5549,7 @@ impl State {
                     return false;
                 };
                 self.host_pipeline = 0;
+        self.root_args.clear();
                 self.host_roots[1] = 0;
                 self.window = windowed.then(|| Window {
                     copy: args.id(),
@@ -5660,6 +5688,7 @@ impl State {
             unsettle_indirect(list);
             if self.ambient(list, p, role) {
                 self.host_pipeline = 0;
+        self.root_args.clear();
                 self.host_roots[1] = 0;
             }
         }

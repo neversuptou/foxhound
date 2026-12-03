@@ -246,6 +246,10 @@ pub(crate) fn args_seen(dispatch: bool, arguments: u64, len: u64) {
 
 /// The frame line of the joining: per frame of the last `frames`.
 pub(crate) fn line(frames: f64) {
+    if crate::root_args::on() {
+        let [ca, cl, va, vl] = crate::root_args::take().map(|n| n as f64 / frames);
+        tracing::info!("graphics root arguments per frame (VICTORY_ROOT_ARG_SKIP): constants {ca:.0} asked, {cl:.0} left out; views and tables {va:.0} asked, {vl:.0} left out");
+    }
     let [fh, fm, fc] = std::array::from_fn::<f64, 3, _>(|i| crate::shadow::FIND_COUNTS[i].swap(0, Ordering::Relaxed) as f64 / frames);
     if fh + fm > 0.0 {
         tracing::info!("title buffer finds per frame: {fh:.0} from a thread's memory, {fm:.0} through the map; {fc:.0} buffers registered or released");

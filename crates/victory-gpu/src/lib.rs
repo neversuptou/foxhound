@@ -17,6 +17,7 @@
 
 #[cfg(windows)]
 mod ahead;
+mod root_args;
 mod ambient;
 #[cfg(all(windows, feature = "diagnostics"))]
 mod capture;
