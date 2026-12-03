@@ -205,3 +205,7 @@ Verdicts: no env switch beats the base. Card side (diag4, timing run): 35 ms a f
 INDIRECT_MERGE cannot help: of 3950 executions 2589 follow a binding change by the title (different state each), 995 are another kind/pipeline, 0 could join. Real gain needs bindless draw-merging (multi-day).
 CPU (list thread profile): bind 59% inclusive, make_listed_into 22%, readable 13%; these already have per-list caches (fresh_tables, find_ready); remaining micro-gains are < 1 fps each and touch hazard-prone code.
 Launcher: extra with LOD .5 / cull 1 gave 16 fps ("7 fps" report was a cold exe + this); restored .15 / 6.0.
+
+## Census of indirect arguments (victory-cpus.exe, commit "census: ...")
+Executions of one record without a count, per frame: draws 23 args written by the title's processor only, 3733 by shaders too; dispatches 1 / 291.
+Verdict: replacing ExecuteIndirect with direct draws is closed (the title builds its draws on the card, CPU cannot read the arguments). What remains is bindless draw-merging (multi-day). The run's fps (17-18) is not comparable (the user's game ran at the same time).
