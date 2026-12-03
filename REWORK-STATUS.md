@@ -246,3 +246,7 @@ base 17.7/16.9/16.8 (min 9.7-10.2), OUR_CPUS=2-11 13.4/15.3 (min 0.2/1.0, worse)
 
 ## User's PLAY.cmd run 11:24 on the deployed main build (batch8: adaptive LOD by draws and frame time + ROOT_ARG_SKIP)
 51 samples: median 20.5, avg 20.1, min without load 15.0, none under 15 fps, frames over 100 ms 1.2%, longest frame 388 ms (05:10 stock settings: 6.8 / 5.1% / 3333 ms). LOD level 3 only at world entry (10k draws, 76 ms) and once at 11:28:32. No-room events 212. Tagged good-2026-12-03c.
+
+## 2026-12-03 afternoon (batch13), deployed as victory.exe (md5 0d95d4897d…, tag good-2026-12-03e) + PLAY.cmd/launcher: ADAPT_MS=46, REAL_MARGIN_MB=512, SUBMIT_FRAMES=0
+Rule from the user: a port with no big gain but no minus stays on. COPY_FILTER (MiniVI 4f09e0582, adapted): +0.4-0.5 fps both pairs, check mode 0 mismatches -> on. REAL_MARGIN_MB=512: minima higher in 3/3 pairs, medians noise -> on. SUBMIT_FRAMES=0 (less lag of our submit queue): fps same in 2/2 pairs -> on (DEPTH=24 also neutral, not on: untested for feel).
+NOT taken: MiniVI 8780a119b+555a9deb8 wide loads/PHI (shader: 16.0/16.1 vs 20.1 paired, worse); 69d73a856 (RTV/DSV state cache: our targets_synced/last_depth_state already do it); 555a9deb8 tiered buffer lookup (shadow.rs base differs, lookup self 1.9% of list thread); ReVIctory v0.2.0 FP16 (translator change, full pipeline rebuild). Pipeline workers 3 vs default: noise. New victory exe fingerprint => run `victory warm --used` once (3870 pipelines, ~6 min) before the first real play.
