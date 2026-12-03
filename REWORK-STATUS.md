@@ -232,3 +232,8 @@ User's run in the spawn house: frames over 100 ms 1.7% (was 5.1% with the stock 
 ## Shadow / volumetric / foliage switches (xmem 95966c70d, patched onto detail.rs, off by default)
 A/B on the scripted route, each pair twice in a row to stand out the warm-up order effect: cascades=2 23.4/23.9 (3.8k draws), base 22.7/22.4 (4.6-4.7k) and 24.2/23.8 (4.3k/4.0k), grass+extras shadows off 22.9/22.6 (4.4k). cascades=3: 16.7 (worse). No stable gain, and the picture loses shadows: not switched on.
 Run-order effect to remember: draws/frame of an identical config fall by 30% over successive runs (warm-up); compare only pairs run back to back.
+
+## List epoch census and VICTORY_EPOCH_FIRST_TOUCH (REJECTED, off by default)
+Epoch moved ~3000 times a frame: transition_copy first note of a texture 1950, a real state change 600, reset 430 (host.rs places by line).
+With the first-note bump off: ~1000 a frame, but fps median ona 23.4, onb 23.1 vs offa 24.2, offb 23.8; prep 25.9/26.0 vs 26.3/26.1 ms: no CPU saving visible. Long frames 1.0% vs 0.9%.
+Insight: on the scripted route (3.5-4.5k draws) the list threads are not the limit (prep ~26 ms of a 42 ms frame; the title's own two threads are): CPU-side wins of the list threads can only show in dense frames (6-10k draws), which that route barely has. Judge such changes by `prep` and by long frames, in a dense place, not by median fps on this route.
