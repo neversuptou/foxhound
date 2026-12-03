@@ -246,6 +246,10 @@ pub(crate) fn args_seen(dispatch: bool, arguments: u64, len: u64) {
 
 /// The frame line of the joining: per frame of the last `frames`.
 pub(crate) fn line(frames: f64) {
+    let [lh, lm, ld] = std::array::from_fn::<f64, 3, _>(|i| crate::descriptor::host::LV_COUNTS[i].swap(0, Ordering::Relaxed) as f64 / frames);
+    if lh + lm > 0.0 {
+        tracing::info!("list view cache per frame: {lh:.0} asks served, {lm:.0} views made, {ld:.0} views dropped at the end of a list");
+    }
     let [dc, dg, pc, pg] = std::array::from_fn::<f64, 4, _>(|i| ARGS[i].swap(0, Ordering::Relaxed) as f64 / frames);
     if dc + dg + pc + pg > 0.0 {
         tracing::info!(

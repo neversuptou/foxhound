@@ -4020,6 +4020,7 @@ impl HostHeap {
             let views = views.as_mut()?;
             if views.recording != recording {
                 views.recording = recording;
+                LV_COUNTS[2].fetch_add(views.made.len() as u64, std::sync::atomic::Ordering::Relaxed);
                 views.made.clear();
             }
             let twins = self.twins.get(index as usize).is_some();
@@ -4049,8 +4050,10 @@ impl HostHeap {
                 (made.listed, view)
             };
             if let Some(made) = views.made.get(&words) {
+                LV_COUNTS[0].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 return Some(emit(made, views));
             }
+            LV_COUNTS[1].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             let view = super::view_at(words[1], words[2])?;
             let at = 2 * views.made.len() as u32;
             // (A constant buffer's bytes are copied for each draw.)
@@ -7909,6 +7912,9 @@ struct ListView {
 /// frame waits for last (timeline waits-2: 24 of 65 ms). Here a list makes a
 /// view once, as it makes a table once (`crate::draw::State::tables`), and
 /// copies its descriptor.
+/// Census of the per-list view cache: asks served from it, views made, views dropped when a list ended.
+pub(crate) static LV_COUNTS: [std::sync::atomic::AtomicU64; 3] = [const { std::sync::atomic::AtomicU64::new(0) }; 3];
+
 struct ListViews {
     recording: u64,
     heap: ID3D12DescriptorHeap,
