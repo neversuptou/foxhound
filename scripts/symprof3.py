@@ -50,7 +50,7 @@ for line in open(prof, encoding="utf-8", errors="replace"):
 by = collections.defaultdict(list)
 for tid, n, fr in stacks:
     by[tid].append((n, fr))
-order = [t for t in by if threads.get(t,('','',''))[2]=='victory-list-2']
+order = sorted(by, key=lambda t: -sum(c for c in by[t].values()) if hasattr(by[t],'values') else 0)[:8]
 for tid in order:
     cpu, samples, name = threads.get(tid, ("?", "?", "?"))
     if filt and filt not in name:

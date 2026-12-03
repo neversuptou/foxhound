@@ -6565,6 +6565,9 @@ pub(crate) fn changes() -> u64 {
     BUFFERS_CHANGED.load(Ordering::SeqCst)
 }
 
+/// Census: asks answered by a thread's memory, asks that went to the map, changes of the map since the last line.
+pub(crate) static FIND_COUNTS: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
+
 /// Answers a thread remembers.
 const FOUND_MOST: usize = 4096;
 
@@ -6622,6 +6625,7 @@ fn buffers_read() -> std::sync::RwLockReadGuard<'static, BTreeMap<(u64, usize), 
 
 /// A title buffer exists at `start` (`len` bytes).
 pub(crate) fn register(resource: usize, start: u64, len: u64) {
+    FIND_COUNTS[2].fetch_add(1, Ordering::Relaxed);
     buffers().insert(
         (start, resource),
         Entry {
@@ -6633,6 +6637,7 @@ pub(crate) fn register(resource: usize, start: u64, len: u64) {
 
 /// The title released it; lists that still hold its copy keep it alive.
 pub(crate) fn unregister(resource: usize, start: u64) {
+    FIND_COUNTS[2].fetch_add(1, Ordering::Relaxed);
     buffers().remove(&(start, resource));
 }
 
@@ -6746,8 +6751,10 @@ pub(crate) fn peek(address: u64, len: u64) -> Option<Arc<Shadow>> {
 fn lookup(address: u64, len: u64, any: bool) -> Option<Arc<Shadow>> {
     let quick = quick_find();
     if quick && let Some(shadow) = found(address, len) {
+        FIND_COUNTS[0].fetch_add(1, Ordering::Relaxed);
         return Some(shadow);
     }
+    FIND_COUNTS[1].fetch_add(1, Ordering::Relaxed);
     let end = address.checked_add(len.max(1))?;
     let (key, buf_len) = {
         let map = buffers_read();
