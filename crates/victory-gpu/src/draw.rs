@@ -605,6 +605,10 @@ pub(crate) struct State {
     recording: u64,
     /// See [`State::rebinds`].
     rebinds: [u64; 2],
+    /// What changed, by kind (root constants, tables, root views, pipeline, heaps, vertex buffers, index
+    /// buffer), since the reset, and as of the last indirect execution (`merge::note_mask`).
+    kinds: [u64; 7],
+    kinds_seen: [u64; 7],
 }
 
 impl Drop for State {
@@ -1480,6 +1484,8 @@ impl State {
         self.tables_gone = false;
         self.recording = 0;
         self.rebinds = [0; 2];
+        self.kinds = [0; 7];
+        self.kinds_seen = [0; 7];
     }
 
     /// The title's topology; console-only ones become host lists (see
@@ -1504,6 +1510,7 @@ impl State {
 
     pub(crate) fn set_pipeline(&mut self, pipeline: This) {
         self.rebound(OTHERS, self.pipeline != pipeline as usize);
+        self.kind_changed(3, self.pipeline != pipeline as usize);
         self.pipeline = pipeline as usize;
     }
 
@@ -1516,6 +1523,7 @@ impl State {
             }
         }
         self.rebound(OTHERS, was != self.heaps);
+        self.kind_changed(4, was != self.heaps);
     }
 
     /// The title changed (`changed`) what the next draw or dispatch binds:
@@ -1532,6 +1540,12 @@ impl State {
 
     fn rebound(&mut self, what: usize, changed: bool) {
         self.rebinds[what] += u64::from(changed);
+    }
+
+    /// What kind of binding changed (0 root constants, 1 table, 2 root view, 3 pipeline, 4 heaps, 5 vertex
+    /// buffers, 6 index buffer): a census of what keeps indirect executions apart.
+    fn kind_changed(&mut self, kind: usize, changed: bool) {
+        self.kinds[kind] += u64::from(changed);
     }
 
     /// The times the title changed what the next draw or dispatch binds:
@@ -1553,11 +1567,13 @@ impl State {
     pub(crate) fn set_table(&mut self, compute: bool, slot: u32, handle: u64) {
         let changed = set(self.roots(compute), slot, Root::Table(handle));
         self.rebound(OTHERS, changed);
+        self.kind_changed(1, changed);
     }
 
     pub(crate) fn set_view(&mut self, compute: bool, slot: u32, address: u64) {
         let changed = set(self.roots(compute), slot, Root::View(address));
         self.rebound(OTHERS, changed);
+        self.kind_changed(2, changed);
     }
 
     pub(crate) fn set_constants(&mut self, compute: bool, slot: u32, values: &[u32], offset: u32) {
@@ -1577,6 +1593,7 @@ impl State {
             c[offset as usize..end].copy_from_slice(values);
         }
         self.rebound(CONSTANTS, changed);
+        self.kind_changed(0, changed);
     }
 
     pub(crate) fn set_vertex_buffers(&mut self, start: u32, views: &[VertexView]) {
@@ -1588,6 +1605,7 @@ impl State {
             }
         }
         self.rebound(OTHERS, changed);
+        self.kind_changed(5, changed);
     }
 
     pub(crate) fn clear_vertex_buffers(&mut self, start: u32, count: u32) {
@@ -1597,11 +1615,13 @@ impl State {
             *slot = VertexView::default();
         }
         self.rebound(OTHERS, changed);
+        self.kind_changed(5, changed);
     }
 
     pub(crate) fn set_index_buffer(&mut self, view: Option<&IndexView>) {
         let index = view.copied().unwrap_or_default();
         self.rebound(OTHERS, self.index != index);
+        self.kind_changed(6, self.index != index);
         self.index = index;
     }
 
@@ -5620,6 +5640,14 @@ impl State {
         // Joined to the run before it, or weighed for the frame line
         // (`crate::indirect::merge`).
         use crate::indirect::merge;
+        {
+            let mut mask = 0u8;
+            for i in 0..7 {
+                mask |= u8::from(self.kinds[i] != self.kinds_seen[i]) << i;
+            }
+            self.kinds_seen = self.kinds;
+            merge::note_mask(kind == DISPATCH, mask);
+        }
         let call = merge::Call {
             calls: list.title_calls(),
             rebinds: self.rebinds(),

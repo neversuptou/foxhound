@@ -244,8 +244,43 @@ pub(crate) fn args_seen(dispatch: bool, arguments: u64, len: u64) {
     ARGS[usize::from(dispatch) * 2 + usize::from(gpu)].fetch_add(1, Ordering::Relaxed);
 }
 
+/// Indirect executions by what the title changed since the one before ([`crate::draw::State`]'s
+/// `kinds`): the bits are root constants, tables, root views, pipeline, heaps, vertex buffers, index
+/// buffer; draws first, dispatches after.
+static MASKS: [AtomicU64; 256] = [const { AtomicU64::new(0) }; 256];
+
+/// An execution changed what `mask` says since the one before it.
+pub(crate) fn note_mask(dispatch: bool, mask: u8) {
+    MASKS[usize::from(dispatch) * 128 + usize::from(mask & 127)].fetch_add(1, Ordering::Relaxed);
+}
+
+fn masks_line(frames: f64) -> Option<String> {
+    const NAMES: [char; 7] = ['c', 't', 'v', 'p', 'h', 'V', 'I'];
+    let mut out = String::new();
+    for (what, base) in [("draws", 0usize), ("dispatches", 128)] {
+        let mut rows: Vec<(f64, usize)> = (0..128)
+            .map(|m| (MASKS[base + m].swap(0, Ordering::Relaxed) as f64 / frames, m))
+            .filter(|r| r.0 >= 0.5)
+            .collect();
+        rows.sort_by(|a, b| b.0.total_cmp(&a.0));
+        if rows.is_empty() {
+            continue;
+        }
+        out += &format!("{what}: ");
+        for (n, m) in rows.iter().take(9) {
+            let name: String = if *m == 0 { "nothing".into() } else { (0..7).filter(|i| m >> i & 1 == 1).map(|i| NAMES[i]).collect() };
+            out += &format!("{name} {n:.0}, ");
+        }
+        out += "; ";
+    }
+    (!out.is_empty()).then_some(out)
+}
+
 /// The frame line of the joining: per frame of the last `frames`.
 pub(crate) fn line(frames: f64) {
+    if let Some(text) = masks_line(frames) {
+        tracing::info!("what changed between indirect executions per frame (c root constants, t table, v root view, p pipeline, h heaps, V vertex, I index): {text}");
+    }
     if let Some(text) = crate::land::census_line(frames) {
         tracing::info!("{text}");
     }
