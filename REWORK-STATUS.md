@@ -256,3 +256,4 @@ Copying back ~15 ms = 274 copies, 25 MB looked at, 7.3 MB put. Top: 45 MB copy 4
 
 ## 2026-12-04 xmem sections (batch16, VICTORY_SECTION_MB=64)
 Paired (same exe, SECTION_MB 0 vs 64, 3 pairs): medians 24.0/23.6/23.9 -> 24.1/24.8/24.9, minimums 6.7/3.7/5.4 -> 7.9/10.3/12.0. User play 06:21: fps >= 17 but crash 2 min in: 0xc0000005 write 0x1b1a2600 read-only (VCRUNTIME memcpy from the title), inside the title's GPU read-only region 0x1b150000+0x100000. First crash of this kind in any log. Rolled back to victory.exe 9c1d7dbc (backup-2026-12-04-before-sec). Cause not proven: need repeat with VICTORY_SECTION_MB=0 on the same exe.
+DEPLOY 2026-12-04: victory.exe = batch16 (xmem sections 64 MiB, daecb852). Two clean user runs (SEC64, ~17 min, 0 crashes, min 17 outside world entry, median 20.4-22.9) after one crash at 06:23. Rollback: backup-2026-12-04-before-sec\victory.exe (9c1d7dbc). If the crash returns: VICTORY_SECTION_MB=0.
