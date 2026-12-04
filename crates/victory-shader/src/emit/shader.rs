@@ -2,7 +2,7 @@
 //! the `dx.op` declarations it calls, its signatures and bound resources,
 //! and the metadata and container that wrap it up (SM 6.6, validator 1.6).
 
-use super::bitcode::{Attr, Md, Module, Ty, V};
+use super::bitcode::{Attr, Bin, Md, Module, Ty, V};
 use super::container::{self, Binding, Psv, SigElement};
 
 /// Where the shader reads its user data: `b0` in this space.
@@ -304,7 +304,9 @@ impl Shader {
         if let Some(g) = self.lds {
             return g;
         }
-        let arr = self.m.array(self.lds_dwords, self.t.i32);
+        // `VICTORY_PROBE_LDS_ROUND=<n>` (diagnostics): the array's length rounded up to a multiple of n.
+        let round = std::env::var("VICTORY_PROBE_LDS_ROUND").ok().and_then(|v| v.parse::<u32>().ok()).unwrap_or(1).max(1);
+        let arr = self.m.array(self.lds_dwords.div_ceil(round) * round, self.t.i32);
         let g = self.m.global("lds", arr, 3);
         self.lds = Some(g);
         g
@@ -320,6 +322,23 @@ impl Shader {
         opcode: u32,
         args: &[V],
     ) -> V {
+        // `VICTORY_PROBE_VARIANT` (diagnostics, a bit set; the programs are then not the title's): 1 a
+        // vote "all" as "not any not", 2 no barriers, 4 no `waveReadLaneFirst`.
+        let variant = probe_variant();
+        if variant != 0 {
+            if variant & 1 != 0 && name == "waveAllTrue" {
+                let t = self.m.bool(true);
+                let not = self.m.bin(block, Bin::Xor, args[0], t);
+                let any = self.op(block, "waveAnyTrue", attr, ret, 113, &[not]);
+                return self.m.bin(block, Bin::Xor, any, t);
+            }
+            if variant & 2 != 0 && name == "barrier" {
+                return self.m.i32(0);
+            }
+            if variant & 4 != 0 && name.starts_with("waveReadLaneFirst") {
+                return args[0];
+            }
+        }
         let mut params = vec![self.t.i32];
         params.extend(args.iter().map(|&a| self.m.type_of(a)));
         let fty = self.m.func_ty(ret, params);
@@ -1013,4 +1032,10 @@ impl Shader {
         }
         Some(self.m.md_node(list))
     }
+}
+
+/// `VICTORY_PROBE_VARIANT` (0 when not set).
+fn probe_variant() -> u32 {
+    static V: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+    *V.get_or_init(|| std::env::var("VICTORY_PROBE_VARIANT").ok().and_then(|v| v.parse().ok()).unwrap_or(0))
 }

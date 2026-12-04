@@ -136,7 +136,7 @@ pub fn precompile(container: &[u8]) -> Result<bool, String> {
 /// there is one.
 pub(crate) fn host_shader(container: &[u8]) -> Result<HostShader, String> {
     let translate = |c: &[u8]| victory_shader::emit::translate(c).map_err(|e| e.to_string());
-    let shader = match CACHE.get() {
+    let shader = match CACHE.get().filter(|_| std::env::var_os("VICTORY_NO_TRANSLATION_CACHE").is_none()) {
         Some(cache) => cached(cache, &build(), container, translate),
         None => translate(container),
     }?;

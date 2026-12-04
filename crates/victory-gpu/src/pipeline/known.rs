@@ -245,9 +245,20 @@ pub fn make(dir: &Path, which: &[usize], mut each: impl FnMut(usize, Option<(f64
         let Some(entry) = entries.get(n) else { continue };
         each(*n, None);
         let began = std::time::Instant::now();
-        let made = parse(entry, &mut read)
+        let parsed = parse(entry, &mut read);
+        // `VICTORY_WARM_ONLY_SHADER=<hash prefix>`: only the pipelines with such a shader (diagnostics).
+        if let Some(only) = std::env::var("VICTORY_WARM_ONLY_SHADER").ok().filter(|v| !v.is_empty())
+            && !parsed.as_ref().is_some_and(|(shaders, _)| shaders.iter().any(|s| s.hash.to_string().starts_with(&only)))
+        {
+            each(*n, Some((0.0, true)));
+            continue;
+        }
+        let made = parsed
             .and_then(|(shaders, g)| HostPipeline::new(&shaders, g.as_deref()))
             .is_some();
+        if std::env::var_os("VICTORY_WARM_ONLY_SHADER").is_some() {
+            super::probe_log(&format!("pipeline {}: made={made}", *n));
+        }
         each(*n, Some((began.elapsed().as_secs_f64() * 1e3, made)));
     }
 }

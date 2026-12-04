@@ -495,7 +495,19 @@ impl Module {
         self.push(block, void, Op::Store(ptr, value));
     }
     pub fn atomic(&mut self, block: usize, op: Rmw, ptr: V, value: V) -> V {
+        // `VICTORY_PROBE_VARIANT` bit 8 (diagnostics): an add as a load, an add and a store.
+        if matches!(op, Rmw::Add) && std::env::var("VICTORY_PROBE_VARIANT").ok().and_then(|v| v.parse::<u32>().ok()).is_some_and(|v| v & 8 != 0) {
+            let old = self.load(block, ptr);
+            let sum = self.bin(block, Bin::Add, old, value);
+            self.store(block, ptr, sum);
+            return old;
+        }
         let ty = self.type_of(value);
+        // bit 16 (diagnostics): the atomic is made, its old value is not given back.
+        if std::env::var("VICTORY_PROBE_VARIANT").ok().and_then(|v| v.parse::<u32>().ok()).is_some_and(|v| v & 16 != 0) {
+            self.push(block, ty, Op::AtomicRmw(op, ptr, value));
+            return self.i32(0);
+        }
         self.push(block, ty, Op::AtomicRmw(op, ptr, value))
     }
     /// The old value of a compare-exchange.
@@ -885,7 +897,9 @@ impl Module {
                     Op::Store(p, v) => w.record(44, &[rel(*p), rel(*v), 3, 0]),
                     // Sequentially consistent, across threads.
                     Op::AtomicRmw(op, p, v) => {
-                        w.record(38, &[rel(*p), rel(*v), *op as u64, 0, 6, 1])
+                        // `VICTORY_PROBE_ORDER` (diagnostics): the ordering code asked for (6: seq_cst).
+                        let order = std::env::var("VICTORY_PROBE_ORDER").ok().and_then(|v| v.parse::<u64>().ok()).unwrap_or(6);
+                        w.record(38, &[rel(*p), rel(*v), *op as u64, 0, order, 1])
                     }
                     Op::CmpXchg(p, c, n) => {
                         w.record(46, &[rel(*p), rel(*c), rel(*n), 0, 6, 1, 6, 0]);

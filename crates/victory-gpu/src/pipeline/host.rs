@@ -630,8 +630,20 @@ impl HostPipeline {
         // Not from the library if it has static samplers (their places in the
         // driver's table differ between runs: `library::with_static_samplers`).
         let _samplers = super::library::with_static_samplers(!samplers.is_empty());
+        // `VICTORY_DXIL_OVERRIDE=<dir>`: a shader's program is read from `<dir>/<hash>.<stage>.dxil`
+        // when the file is there (to find what the card's compiler stops at: diagnostics).
+        let overrides: Vec<Option<Vec<u8>>> = (0..stages.len())
+            .map(|i| {
+                let dir = std::env::var_os("VICTORY_DXIL_OVERRIDE")?;
+                let (s, _) = stages.get(i)?;
+                std::fs::read(std::path::Path::new(&dir).join(format!("{}.{}.dxil", s.hash, s.stage))).ok()
+            })
+            .collect();
         let dxil = |i: usize| {
-            stages.get(i).and_then(|(s, _)| s.translated()).map(|t| t.host.dxil.as_slice())
+            overrides
+                .get(i)
+                .and_then(|o| o.as_deref())
+                .or_else(|| stages.get(i).and_then(|(s, _)| s.translated()).map(|t| t.host.dxil.as_slice()))
         };
         let code = |i| {
             dxil(i).map_or(D3D12_SHADER_BYTECODE::default(), |bytes| D3D12_SHADER_BYTECODE {
@@ -639,6 +651,10 @@ impl HostPipeline {
                 BytecodeLength: bytes.len(),
             })
         };
+        if compute.is_some() && std::env::var_os("VICTORY_WARM_ONLY_SHADER").is_some() {
+            let bytes = dxil(0).unwrap_or_default();
+            super::probe_log(&format!("program the card compiles: {} bytes, {}", bytes.len(), &blake3::hash(bytes).to_hex()[..12]));
+        }
         if compute.is_some() {
             let desc = D3D12_COMPUTE_PIPELINE_STATE_DESC {
                 // SAFETY: a borrowed pointer the description never releases.

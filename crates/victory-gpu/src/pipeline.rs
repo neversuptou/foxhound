@@ -1088,3 +1088,13 @@ mod tests {
         }
     }
 }
+
+/// A line of diagnostics into the file `VICTORY_PROBE_FILE` names (`warm`'s processes' own logs are dropped).
+pub(crate) fn probe_log(line: &str) {
+    use std::io::Write;
+    if let Some(path) = std::env::var_os("VICTORY_PROBE_FILE")
+        && let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path)
+    {
+        let _ = writeln!(f, "{line}");
+    }
+}

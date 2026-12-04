@@ -4559,6 +4559,19 @@ impl<'a> Lower<'a> {
         if let Some(v) = self.wave_base {
             return Some(v);
         }
+        // A group of one host wave (32 threads at most) has no other wave to take a turn from: its
+        // base is 0, and the counter (a barrier, an LDS atomic add and a first-lane read) is not
+        // made. The card's compiler stops inside it for such a group (NVIDIA: the compute shader
+        // 7f61193d2c0e5f22 had no host pipeline for lack of it, 130 dispatches a frame dropped);
+        // `VICTORY_WAVE_BASE_TICKET=1` makes the counter for them too.
+        if let StageIo::Cs(cs) = &self.x.native.io
+            && cs.threads.iter().product::<u32>() <= 32
+            && !std::env::var("VICTORY_WAVE_BASE_TICKET").is_ok_and(|v| v == "1")
+        {
+            let zero = self.s.m.i32(0);
+            self.wave_base = Some(zero);
+            return Some(zero);
+        }
         let (e, i32t) = (self.s.entry, self.s.t.i32);
         let lds = self.s.lds();
         let k = self.s.m.i32(slot);
@@ -6051,7 +6064,26 @@ impl<'a> Lower<'a> {
             return Ok(());
         }
         let at = self.begin_guarded(guard);
+        // A group of one wave (32 threads at most): an add is the lanes' prefix sum on what the
+        // dword holds, and the dword takes the total (every lane stores the same value). The
+        // card's compiler (NVIDIA) stops inside an LDS atomic in a group of one wave: the compute
+        // shader 7f61193d2c0e5f22 had no host pipeline (130 dispatches a frame dropped).
+        // `VICTORY_LDS_ADD_WAVE=0` makes the atomic.
+        let one_wave = matches!(&self.x.native.io, StageIo::Cs(cs) if cs.threads.iter().product::<u32>() <= 32)
+            && !std::env::var("VICTORY_LDS_ADD_WAVE").is_ok_and(|v| v == "0");
         let r = match rmw {
+            Some(Rmw::Add) if one_wave => {
+                let c = self.cur;
+                let i32t = self.s.t.i32;
+                let (k0, k1) = (self.s.m.i8(0), self.s.m.i8(1));
+                let base = self.s.m.load(c, p);
+                let prefix = self.s.op(c, "wavePrefixOp.i32", Attr::NoUnwind, i32t, 121, &[v0, k0, k1]);
+                let total = self.s.op(c, "waveActiveOp.i32", Attr::NoUnwind, i32t, 119, &[v0, k0, k1]);
+                self.s.flags |= flags::WAVE_OPS;
+                let now = self.s.m.bin(c, Bin::Add, base, total);
+                self.s.m.store(c, p, now);
+                self.s.m.bin(c, Bin::Add, base, prefix)
+            }
             Some(op) => self.s.m.atomic(self.cur, op, p, v0),
             // Compare with data0, store data1.
             None => self
