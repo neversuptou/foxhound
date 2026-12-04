@@ -555,6 +555,9 @@ pub(crate) struct State {
     /// The indirect records clamped last, if later draws may still read
     /// them ([`windows`]).
     window: Option<Window>,
+    /// The [`HostList::use_id`] the batch and the window were last made for.
+    batch_use_id: u64,
+    window_use_id: u64,
     /// The records clamped in a batch, if later executions may still read
     /// them ([`batches`]).
     batch: Option<Batch>,
@@ -5380,10 +5383,11 @@ impl State {
         kind: u32,
     ) -> Option<(ID3D12Resource, u64, u32, bool)> {
         const SLOT: u32 = crate::indirect::batch::SLOT;
-        const BATCH_USE: usize = usize::MAX - 0x78;
         const DISPATCH: u32 = 2;
         // Another host list, or this one after its reset ([`windows`]).
-        if list.first_use(BATCH_USE) {
+        let uid = list.use_id();
+        if self.batch_use_id != uid {
+            self.batch_use_id = uid;
             self.batch = None;
         }
         // A draw after dispatches waits for them.
@@ -5516,7 +5520,6 @@ impl State {
         // records without a count buffer, drawn by shaders that store to no
         // buffer. Anything else ends the window: it uses the scratch buffer
         // or may write the arguments.
-        const WINDOW_USE: usize = usize::MAX - 0x77;
         let offset = args.offset(arguments);
         let windowed = windows()
             && kind != DISPATCH
@@ -5525,7 +5528,12 @@ impl State {
             && !p.stages.iter().any(|stage| stage.translated().stores);
         // Another host list (a new one after a cut, or this one after its
         // reset) has another scratch buffer, or this one's with old bytes.
-        if !windowed || list.first_use(WINDOW_USE) {
+        let uid = list.use_id();
+        let first_window = self.window_use_id != uid;
+        if first_window {
+            self.window_use_id = uid;
+        }
+        if !windowed || first_window {
             self.window = None;
         }
         let same = |w: &Window| w.copy == args.id() && w.kind == kind && w.stride == stride;
