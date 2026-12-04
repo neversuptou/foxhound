@@ -253,3 +253,6 @@ NOT taken: MiniVI 8780a119b+555a9deb8 wide loads/PHI (shader: 16.0/16.1 vs 20.1 
 
 ## Landing census (batch14, VICTORY_LAND_CENSUS=1) and LAND_THREADS
 Copying back ~15 ms = 274 copies, 25 MB looked at, 7.3 MB put. Top: 45 MB copy 4.4 ms (52 landings, 3.0 MB put), 174 MB copy 2.0 ms (3.7 MB looked, 0.06 MB put = 98% waste), 50 MB copy 1.2 ms. safecopy::differ is already AVX2. Landings of several flights must not be merged (land.rs ordering rule). VICTORY_LAND_THREADS 2/3/6: merge wall 8.9/8.5/6.4 ms, `back` unchanged (14-16 ms), fps follows draws: CLOSED. Open: what the 174 MB low-address copy is (compare on the CPU, could be compared on the card).
+
+## 2026-12-04 xmem sections (batch16, VICTORY_SECTION_MB=64)
+Paired (same exe, SECTION_MB 0 vs 64, 3 pairs): medians 24.0/23.6/23.9 -> 24.1/24.8/24.9, minimums 6.7/3.7/5.4 -> 7.9/10.3/12.0. User play 06:21: fps >= 17 but crash 2 min in: 0xc0000005 write 0x1b1a2600 read-only (VCRUNTIME memcpy from the title), inside the title's GPU read-only region 0x1b150000+0x100000. First crash of this kind in any log. Rolled back to victory.exe 9c1d7dbc (backup-2026-12-04-before-sec). Cause not proven: need repeat with VICTORY_SECTION_MB=0 on the same exe.
