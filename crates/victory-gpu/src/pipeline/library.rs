@@ -598,13 +598,42 @@ pub(crate) fn name(kind: &str, root: &[u8], code: &[&[u8]], state: &str) -> Stri
     hash.finalize().to_hex()[..32].to_owned()
 }
 
+/// `E_OUTOFMEMORY`: the host had no memory for the pipeline just then.
+const OUT_OF_MEMORY: i32 = 0x8007000Eu32 as i32;
+
+/// Makes a pipeline, again after a pause while the host says it has no memory (a pipeline
+/// refused so stays without a host pipeline for the whole run, and its dispatches or draws are
+/// dropped every frame: seen with a compute pipeline made while 1.9 GB of memory was free,
+/// 130 dispatches a frame gone afterwards). `VICTORY_PIPELINE_MEMORY_RETRIES` (6, 0 = once).
+fn create_retrying(
+    name: &str,
+    create: &mut impl FnMut() -> windows::core::Result<ID3D12PipelineState>,
+) -> windows::core::Result<ID3D12PipelineState> {
+    static MOST: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+    let most = *MOST.get_or_init(|| {
+        std::env::var("VICTORY_PIPELINE_MEMORY_RETRIES").ok().and_then(|v| v.parse().ok()).unwrap_or(6)
+    });
+    let mut attempt = 0;
+    loop {
+        match create() {
+            Err(e) if e.code().0 == OUT_OF_MEMORY && attempt < most => {
+                attempt += 1;
+                tracing::warn!(name, attempt, "the host has no memory for a pipeline: once more after a pause");
+                std::thread::sleep(std::time::Duration::from_millis(250 * u64::from(attempt)));
+            }
+            other => return other,
+        }
+    }
+}
+
 /// The pipeline named `name`: loaded from the library by `load` if it is
 /// there with the same description, else made by `create` and stored.
 pub(crate) fn pipeline(
     name: &str,
     load: impl FnOnce(&ID3D12PipelineLibrary1, PCWSTR) -> windows::core::Result<ID3D12PipelineState>,
-    create: impl FnOnce() -> windows::core::Result<ID3D12PipelineState>,
+    mut create: impl FnMut() -> windows::core::Result<ID3D12PipelineState>,
 ) -> windows::core::Result<ID3D12PipelineState> {
+    let mut create = || create_retrying(name, &mut create);
     let wide = HSTRING::from(name);
     let Some(library) = library().filter(|_| !STATIC_SAMPLERS.get()) else {
         MADE.fetch_add(1, Ordering::Relaxed);
