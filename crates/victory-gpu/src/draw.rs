@@ -5438,6 +5438,18 @@ impl State {
         const INDEXED: u32 = 1;
         const DISPATCH: u32 = 2;
         const MESH: u32 = 10;
+        // `VICTORY_PROBE_SKIP_DRAW=<n>` (a measurement, the picture breaks): every n-th indirect draw
+        // is not made, to see what a smaller number of them is worth.
+        if kind != DISPATCH {
+            static EVERY: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+            let every = *EVERY.get_or_init(|| std::env::var("VICTORY_PROBE_SKIP_DRAW").ok().and_then(|v| v.parse().ok()).unwrap_or(0));
+            if every > 0 {
+                static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+                if N.fetch_add(1, std::sync::atomic::Ordering::Relaxed) % every != 0 {
+                    return false;
+                }
+            }
+        }
         #[cfg(feature = "diagnostics")]
         let why = |what: &str| crate::pipeline::note_why(format!("indirect kind {kind}: {what}"));
         #[cfg(not(feature = "diagnostics"))]
