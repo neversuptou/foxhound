@@ -604,14 +604,14 @@ const OUT_OF_MEMORY: i32 = 0x8007000Eu32 as i32;
 /// Makes a pipeline, again after a pause while the host says it has no memory (a pipeline
 /// refused so stays without a host pipeline for the whole run, and its dispatches or draws are
 /// dropped every frame: seen with a compute pipeline made while 1.9 GB of memory was free,
-/// 130 dispatches a frame gone afterwards). `VICTORY_PIPELINE_MEMORY_RETRIES` (6, 0 = once).
+/// 130 dispatches a frame gone afterwards). `VICTORY_PIPELINE_MEMORY_RETRIES` (0 = once, as before: the pipeline 7f61193d2c0e5f22 fails every time, the card's compiler stops inside it, so waiting does not help).
 fn create_retrying(
     name: &str,
     create: &mut impl FnMut() -> windows::core::Result<ID3D12PipelineState>,
 ) -> windows::core::Result<ID3D12PipelineState> {
     static MOST: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
     let most = *MOST.get_or_init(|| {
-        std::env::var("VICTORY_PIPELINE_MEMORY_RETRIES").ok().and_then(|v| v.parse().ok()).unwrap_or(6)
+        std::env::var("VICTORY_PIPELINE_MEMORY_RETRIES").ok().and_then(|v| v.parse().ok()).unwrap_or(0)
     });
     let mut attempt = 0;
     loop {
