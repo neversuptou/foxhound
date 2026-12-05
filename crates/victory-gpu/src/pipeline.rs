@@ -931,6 +931,13 @@ static FUNCTIONS: Table<24> = {
     Table(f)
 };
 
+/// Milliseconds since pipeline loading or compilation last completed, or `None`
+/// while any pipeline call is in flight or before the first call completes.
+#[cfg(windows)]
+pub(crate) fn quiet_ms() -> Option<u64> {
+    library::quiet_ms()
+}
+
 #[cfg(windows)]
 pub(crate) mod host;
 #[cfg(windows)]

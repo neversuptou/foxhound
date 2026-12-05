@@ -446,6 +446,40 @@ pub(crate) fn trim() {
     }
 }
 
+static ACTIVE_CALLS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+struct PipelineActivity;
+
+impl PipelineActivity {
+    fn new() -> Self {
+        ACTIVE_CALLS.fetch_add(1, Ordering::AcqRel);
+        crate::drivercache::loaded();
+        Self
+    }
+}
+
+impl Drop for PipelineActivity {
+    fn drop(&mut self) {
+        LOADED_AT.store(crate::host::now_ms(), Ordering::Relaxed);
+        TRIMMED.store(false, Ordering::Relaxed);
+        crate::drivercache::loaded();
+        ACTIVE_CALLS.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+/// Milliseconds since pipeline loading or compilation last completed, or `None`
+/// while any pipeline call is in flight or before the first call completes.
+pub(crate) fn quiet_ms() -> Option<u64> {
+    if ACTIVE_CALLS.load(Ordering::Acquire) > 0 {
+        return None;
+    }
+    let loaded_at = LOADED_AT.load(Ordering::Relaxed);
+    if loaded_at == 0 {
+        return None;
+    }
+    Some(crate::host::now_ms().saturating_sub(loaded_at))
+}
+
 struct Library {
     library: ID3D12PipelineLibrary1,
     /// The blob the library was made from: it must outlive the library.
@@ -591,6 +625,7 @@ pub(crate) fn name(kind: &str, root: &[u8], code: &[&[u8]], state: &str) -> Stri
         hash.update(&frame);
     } else {
         for part in parts {
+    let _activity = PipelineActivity::new();
             hash.update(&(part.len() as u64).to_le_bytes());
             hash.update(part);
         }
