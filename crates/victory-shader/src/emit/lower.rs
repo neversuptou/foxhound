@@ -1759,6 +1759,15 @@ fn unsupported(offset: usize, what: Why) -> Stop {
     Stop::Fail(ShaderError::Unsupported { offset, what })
 }
 
+/// `VICTORY_LEGACY_FINITE`: the values a legacy multiply takes as numbers and no infinities
+/// (`assumed_finite`): 1 constant buffer reads, 2 texture reads, 4 buffer reads, 8 sums, products,
+/// selects, minima and maxima of such values, 16 a loop's phi of them. Default 31; `0` proves each
+/// one. (sixmoon 1.3.0 / Darner de329bffd6: 1.5 ms of the 3.9 ms the zero guards cost a 2080 Ti frame.)
+fn legacy_finite() -> u32 {
+    static BITS: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+    *BITS.get_or_init(|| std::env::var("VICTORY_LEGACY_FINITE").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(31) & 31)
+}
+
 impl<'a> Lower<'a> {
     fn new(
         x: &'a Parts<'a>,
@@ -4418,7 +4427,8 @@ impl<'a> Lower<'a> {
             // A product is not 0 only where one factor is 0 and the other an
             // infinity or no number: never of a value with itself, nor of two
             // finite ones, and only where the finite one of two is 0.
-            let (fa, fb) = (self.s.m.bounded(a, 12).is_some(), self.s.m.bounded(b, 12).is_some());
+            let k = legacy_finite();
+            let (fa, fb) = (self.s.m.assumed_finite(a, k, 8), self.s.m.assumed_finite(b, k, 8));
             let not_zero = |l: &Self, x: V| l.s.m.float_k(x).is_some_and(|k| k != 0.0 && k.is_finite());
             if a == b {
                 // Never -0.
