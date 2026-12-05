@@ -798,7 +798,13 @@ fn frames_most() -> usize {
 /// longer.
 fn release_ahead() -> Option<usize> {
     static AHEAD: OnceLock<Option<usize>> = OnceLock::new();
-    let ahead = *AHEAD.get_or_init(|| number("VICTORY_PRESENT_RELEASE"));
+    // On by default at 2 (A/B here, two pairs: median +0.8..+1.2 fps, prep -0.5..-3.7 ms, no minus);
+    // `VICTORY_PRESENT_RELEASE=off` is the old wait.
+    let ahead = *AHEAD.get_or_init(|| match std::env::var("VICTORY_PRESENT_RELEASE").ok().as_deref().map(str::trim) {
+        None => Some(2),
+        Some("off") => None,
+        Some(v) => v.parse().ok(),
+    });
     #[cfg(feature = "diagnostics")]
     if let Some(on) = crate::ab::pick("VICTORY_PRESENT_RELEASE") {
         return on.then(|| ahead.unwrap_or(0));
