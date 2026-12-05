@@ -48,6 +48,13 @@ enum HoistSafety {
     Speculative,
 }
 
+/// `VICTORY_LICM_CBUF`: 1 (default) lets constant-buffer rows at constant indices leave loops
+/// from conditional blocks, 0 keeps them there. Keyed by the shader cache.
+fn licm_cbuf() -> u32 {
+    static LEVEL: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+    *LEVEL.get_or_init(|| std::env::var("VICTORY_LICM_CBUF").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(1))
+}
+
 impl Module {
     /// Computes all natural loops from dominator-tree back-edges `(latch -> H)`,
     /// ordered innermost-first (`(blocks.len(), header)`).
@@ -224,6 +231,15 @@ impl Module {
                             } else {
                                 HoistSafety::MustExecOnly
                             }
+                        } else if short.starts_with("cbufferLoadLegacy")
+                            && licm_cbuf() >= 1
+                            && args.get(2).is_some_and(|&ix| self.int_k(ix).is_some())
+                        {
+                            // A row at a constant index reads the same in every lane and
+                            // lies inside the buffer it binds: speculation cannot fault
+                            // (SIXMOON_LICM_CBUF / Darner de329bffd6: 2.8 ms of a 2080 Ti
+                            // frame, a ray march read 125 rows a step). `VICTORY_LICM_CBUF=0` off.
+                            HoistSafety::Speculative
                         } else if short.starts_with("cbufferLoadLegacy")
                             || short.starts_with("getDimensions")
                         {
@@ -697,10 +713,11 @@ mod tests {
             in_blk(entry, spec_bind_ann),
             "annotateHandle(fromBinding) speculatively hoists"
         );
+        // A constant-buffer row at a constant index (its handle hoisted) is speculable (`VICTORY_LICM_CBUF` 1).
+        assert!(in_blk(entry, cond_cbuf), "cbuffer row at a constant index hoists");
         for (name, v) in [
             ("cond_heap", cond_heap),
             ("cond_heap_ann", cond_heap_ann),
-            ("cond_cbuf", cond_cbuf),
             ("cond_pure", cond_pure),
             ("cond_shl", cond_shl),
             ("cond_div", cond_div),
