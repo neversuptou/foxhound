@@ -123,6 +123,17 @@ pub fn run(
         std::thread::spawn(move || {
             std::thread::sleep(std::time::Duration::from_secs(secs));
             eprintln!("VICTORY_EXIT_AFTER_S={secs}: leaving");
+            // An instrumented build (scripts/pgo-local.bat, `--cfg pgo_instrumented`) writes its counters by
+            // hand: a normal exit of this process did not.
+            #[cfg(pgo_instrumented)]
+            {
+                unsafe extern "C" {
+                    fn __llvm_profile_write_file() -> i32;
+                }
+                // SAFETY: the profiler runtime's own entry, linked in by `-C profile-generate`.
+                let r = unsafe { __llvm_profile_write_file() };
+                eprintln!("profile written: {r}");
+            }
             std::process::exit(0);
         });
     }
