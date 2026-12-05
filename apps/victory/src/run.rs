@@ -122,7 +122,7 @@ pub fn run(
     if let Some(secs) = std::env::var("VICTORY_EXIT_AFTER_S").ok().and_then(|v| v.trim().parse::<u64>().ok()) {
         std::thread::spawn(move || {
             std::thread::sleep(std::time::Duration::from_secs(secs));
-            tracing::info!(secs, "VICTORY_EXIT_AFTER_S: leaving");
+            eprintln!("VICTORY_EXIT_AFTER_S={secs}: leaving");
             std::process::exit(0);
         });
     }
