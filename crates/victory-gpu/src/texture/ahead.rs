@@ -427,9 +427,18 @@ impl Job {
 fn finish(jobs: Vec<Arc<Job>>, ok: bool) {
     if ok {
         for job in &jobs {
-            job.staging.uploaded.store(true, Relaxed);
-            job.staging.dirty.store(false, Relaxed);
-            job.staging.note_held();
+            {
+                let staging = &job.staging;
+                let last = staging.last.lock().unwrap_or_else(|e| e.into_inner());
+                // A list that refreshed this staging after `listed` gave up waiting cleared `once`:
+                // marking it clean now would drop that newer refresh (Darner cc3a00d150, via slaktarn 765eb53bd).
+                if staging.once.load(Relaxed) {
+                    staging.uploaded.store(true, Relaxed);
+                    staging.dirty.store(false, Relaxed);
+                    drop(last);
+                    staging.note_held();
+                }
+            }
             job.copy.ahead.store(DONE, Release);
             BYTES.fetch_sub(job.staging.read as u64, Relaxed);
         }
