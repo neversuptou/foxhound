@@ -30,7 +30,10 @@ use crate::object::This;
 fn kinds() -> &'static [(u64, u32, u32)] {
     static KINDS: OnceLock<Vec<(u64, u32, u32)>> = OnceLock::new();
     KINDS.get_or_init(|| {
-        const DEFAULT: &str = "256x256f41,256x256f16,64x64f16,128x128f36";
+        // 64x64f50 (R8G8_UNORM): the water flow map of rivers and pools, read by the title's CPU;
+        // without it the player and boats were pushed one way and could drown (ReVIctory 001123e34,
+        // via slaktarn a6798edc0).
+        const DEFAULT: &str = "256x256f41,256x256f16,64x64f16,128x128f36,64x64f50";
         let list = match std::env::var("VICTORY_TEXTURE_BACK").as_deref() {
             Ok("1") | Err(_) => DEFAULT.to_owned(),
             Ok(spec) => spec.to_owned(),
