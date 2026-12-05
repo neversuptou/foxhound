@@ -116,6 +116,9 @@ pub fn run(
 
     if execute {
         check_cpu_features()?;
+        // Before anything else lands below 4 GiB: room for the title's
+        // 32-bit graphics heap (`VICTORY_LOW_WINDOW_MB`).
+        victory_hle::modules::xmem::reserve_low_window();
     }
     // `VICTORY_EXIT_AFTER_S=<seconds>`: leaves by a normal exit after that long (a profile-guided build's
     // instrumented run writes its counters only then; scripts/pgo-local.bat).
