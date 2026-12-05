@@ -125,6 +125,7 @@ pub fn run(
             eprintln!("VICTORY_EXIT_AFTER_S={secs}: leaving");
             // An instrumented build (scripts/pgo-local.bat, `--cfg pgo_instrumented`) writes its counters by
             // hand: a normal exit of this process did not.
+            #[allow(unexpected_cfgs)]
             #[cfg(pgo_instrumented)]
             {
                 unsafe extern "C" {
