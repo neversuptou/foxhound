@@ -7253,6 +7253,11 @@ impl Host {
                 }
             }
         }
+            tracing::info!(
+                "texture slots shown the neutral texture while their view is not made, since the start: {} unmade (memory another texture's, or gone), {} whose null view the host would have written",
+                crate::descriptor::host::UNMADE_NEUTRAL.load(Ordering::Relaxed),
+                crate::descriptor::host::NULL_NEUTRAL.load(Ordering::Relaxed)
+            );
         #[cfg(feature = "diagnostics")]
         blame_stale(&stale);
         self.settle(submitted, WHY_STALE);
