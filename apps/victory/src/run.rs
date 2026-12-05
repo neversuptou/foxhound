@@ -366,8 +366,11 @@ pub fn run(
     // 0xffff in is_free_node (+0xad52e2). The long-session hang that ends at
     // the title's watchdog (+0x2215c35) and the -1 link crash (+0xad533c,
     // +0x2626911). From lobomfz/VIctory-xmem#466 (a8df01c) by vMohammad24.
+    // Off unless `VICTORY_RANGE_ALLOC_FIX=1`: it held the allocator's lock across the whole sequence and
+    // measured +2-3 ms of `prep` and more frames over 100 ms (4.4 against 0.0 a minute, 5 runs against 3)
+    // with the same median, for a hang/crash that did not occur in a 1 h session here.
     #[cfg(windows)]
-    if execute {
+    if execute && std::env::var_os("VICTORY_RANGE_ALLOC_FIX").is_some_and(|v| v == "1") {
         let size = image.info().size_of_image as usize;
         // SAFETY: the image stays mapped and nothing of it has run yet.
         unsafe { victory_loader::range_allocator::apply(image.base(), size) };
