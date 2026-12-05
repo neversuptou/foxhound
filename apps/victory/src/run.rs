@@ -117,6 +117,15 @@ pub fn run(
     if execute {
         check_cpu_features()?;
     }
+    // `VICTORY_EXIT_AFTER_S=<seconds>`: leaves by a normal exit after that long (a profile-guided build's
+    // instrumented run writes its counters only then; scripts/pgo-local.bat).
+    if let Some(secs) = std::env::var("VICTORY_EXIT_AFTER_S").ok().and_then(|v| v.trim().parse::<u64>().ok()) {
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_secs(secs));
+            tracing::info!(secs, "VICTORY_EXIT_AFTER_S: leaving");
+            std::process::exit(0);
+        });
+    }
     // A title that relaunched itself: the old process must be gone first.
     victory_hle::modules::lifecycle::wait_for_previous();
     let cfg = victory_core::Config::load()?;
