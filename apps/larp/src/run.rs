@@ -116,6 +116,9 @@ pub fn run(
         larp_hle::runtime::set_image_path(dll.base(), &title_dir.join(name));
     }
 
+        // Before anything else lands below 4 GiB: room for the title's
+        // 32-bit graphics heap (`LARP_LOW_WINDOW_MB`).
+        larp_hle::modules::xmem::reserve_low_window();
     let policy = match unimplemented {
         Unimplemented::Trap => UnimplementedPolicy::Trap,
         Unimplemented::Zero => UnimplementedPolicy::ReturnZero,
