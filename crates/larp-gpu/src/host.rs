@@ -11917,6 +11917,23 @@ impl Meter {
     /// Counts a presented frame.
     fn frame(&mut self, hwnd: HWND) {
         let now = std::time::Instant::now();
+        {
+            // The draws a frame and the frame time, smoothed (LARP_LOD_ADAPT follows them; crate::frame_draws, frame_ms).
+            let drawn_now = crate::draw::drawn();
+            let before = FRAME_DRAWS_SEEN.swap(drawn_now, std::sync::atomic::Ordering::Relaxed);
+            if before != 0 && drawn_now >= before {
+                let draws = (drawn_now - before) as f64 * 10.0;
+                let avg = FRAME_DRAWS_X10.load(std::sync::atomic::Ordering::Relaxed) as f64;
+                FRAME_DRAWS_X10.store((if avg == 0.0 { draws } else { avg * 0.85 + draws * 0.15 }) as u64, std::sync::atomic::Ordering::Relaxed);
+            }
+            if let Some(last) = self.presented {
+                let ms = (now - last).as_secs_f64() * 1000.0;
+                if ms < 200.0 {
+                    let avg = FRAME_MS_X10.load(std::sync::atomic::Ordering::Relaxed) as f64;
+                    FRAME_MS_X10.store((if avg == 0.0 { ms * 10.0 } else { avg * 0.8 + ms * 10.0 * 0.2 }) as u64, std::sync::atomic::Ordering::Relaxed);
+                }
+            }
+        }
         if let Some(before) = self.presented.replace(now) {
             self.intervals.push((now - before).as_micros().min(u128::from(u32::MAX)) as u32);
         }
@@ -13374,4 +13391,20 @@ fn pump() {
             DispatchMessageW(&message);
         }
     }
+}
+
+/// The draws a frame, smoothed over the last few frames, times ten ([`frame_draws`]).
+static FRAME_DRAWS_X10: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static FRAME_DRAWS_SEEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+/// The interval between presents, smoothed, ms times ten (a gap over 200 ms is a load, not counted).
+static FRAME_MS_X10: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// How long a frame takes now, ms, over the last few frames.
+pub fn frame_ms() -> f32 {
+    FRAME_MS_X10.load(std::sync::atomic::Ordering::Relaxed) as f32 / 10.0
+}
+
+/// Draws a frame over the last few frames.
+pub fn frame_draws() -> f32 {
+    FRAME_DRAWS_X10.load(std::sync::atomic::Ordering::Relaxed) as f32 / 10.0
 }

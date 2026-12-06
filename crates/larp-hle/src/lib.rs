@@ -38,6 +38,7 @@ pub mod settings;
 pub use host::HostPolicy;
 pub use registry::{HleExport, HleModule, registry};
 pub use larp_gpu::bvh;
+pub use larp_gpu::{frame_draws, frame_ms};
 pub use larp_gpu::cardmem;
 pub use larp_gpu::cardzones;
 pub use larp_gpu::dlss;

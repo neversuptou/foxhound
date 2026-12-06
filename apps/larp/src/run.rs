@@ -140,6 +140,16 @@ pub fn run(
         println!("not executing (pass --execute to start the title)");
         return Ok(());
     }
+    // The title's LOD and culling settings (LARP_LOD_SCALE, LARP_SMALL_CULL, LARP_VEHICLE_LOD_BIAS, LARP_LOD_ADAPT;
+    // each off without it). Ported from foxhound's detail.rs.
+    #[cfg(windows)]
+    {
+        let size = image.info().size_of_image as usize;
+        larp_loader::detail::adapt_draws_source(larp_hle::frame_draws);
+        larp_loader::detail::adapt_ms_source(larp_hle::frame_ms);
+        // SAFETY: the image stays mapped and nothing of it has run yet.
+        unsafe { larp_loader::detail::apply_asked(image.base(), size) };
+    }
     // Native PlayStation button prompts (Cross / Circle / Square / Triangle / L1-R2 / Touchpad)
     // and PC Keyboard key-cap prompts:
     //   LARP_PROMPTS=auto (default): PlayStation prompts if a DualSense/DS4 pad is connected
