@@ -430,16 +430,16 @@ pub fn adapt_draws_source(source: fn() -> f32) {
     let _ = DRAWS.set(source);
 }
 
-/// `LARP_LOD_ADAPT=1` (or `<draws1>,<draws2>`, default 5500,8000): while the draws a frame stay over
+/// `LARP_LOD_ADAPT=1` (or `<draws1>,<draws2>`, default 8000,11000): while the draws a frame stay over
 /// the first number the world LOD scale and small-object cull the title was asked for are taken one step
-/// further (lod 0.08 / cull 9), over the second two steps (lod 0.05 / cull 13); back to what was asked
+/// further (lod 0.35 / cull 3.5), over the second two steps (lod 0.25 / cull 5); back to what was asked
 /// after the draws have stayed some way under for four seconds. The frames that hitch are the ones with
 /// 6,000 to 10,000 draws: the threads that translate them are the limit there (profile, hitch run), and
 /// fewer draws are the one thing that lifts it.
 fn adapt_levels() -> Option<(f32, f32)> {
     let v = std::env::var("LARP_LOD_ADAPT").ok()?;
     if v == "1" {
-        return Some((5500.0, 8000.0));
+        return Some((8000.0, 11000.0));
     }
     let (a, b) = v.split_once(',')?;
     Some((a.trim().parse().ok()?, b.trim().parse().ok()?))
@@ -448,8 +448,8 @@ fn adapt_levels() -> Option<(f32, f32)> {
 /// The value of a held global at an adaptive level: the LOD scale and distance lower, the cull higher, never
 /// past what was asked.
 fn at_level(offset: usize, asked: f32, level: u32) -> f32 {
-    const LOD: [f32; 3] = [0.08, 0.05, 0.04];
-    const CULL: [f32; 3] = [9.0, 13.0, 16.0];
+    const LOD: [f32; 3] = [0.35, 0.25, 0.18];
+    const CULL: [f32; 3] = [3.5, 5.0, 7.0];
     if level == 0 {
         return asked;
     }
