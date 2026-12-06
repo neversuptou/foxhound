@@ -495,6 +495,10 @@ namespace Foxhound
                     new string[] { "normal", "above", "high" },
                     new string[] { "Normal", "Above normal", "High" },
                     "The priority Windows gives the game's process. Changes at once. Higher can steady frame times when other programs are busy."),
+                new Opt("engine", "Engine", false, "victory",
+                    new string[] { "victory", "larp" },
+                    new string[] { "victory (the layer of this launcher)", "larp (larp4.exe beside the launcher: the preset of PLAY-LARP4-B.cmd)" },
+                    "Which layer starts the title. larp: larp4.exe with its own cache and saves (by default under mine/larp-run; larp_cache and larp_data in launcher.ini change that), stream budget 3072 and the soft LOD of the tested run. Resolution, DLSS on/off, frame rate and the streamline folder of this launcher are passed on; the DLSS mode itself and frame generation are larp's own (its F10 menu). Rows for the victory layer (textures, water, extra switches) do not apply."),
                 new Opt("build", "Layer build", false, "release",
                     new string[] { "release", "diag" },
                     new string[] { "Release", "Diagnostics (slower; F2 saves the frame)" },
@@ -548,6 +552,8 @@ namespace Foxhound
 
         public static bool DiagThere() { return File.Exists(Path.Combine(Path.GetDirectoryName(Application.ExecutablePath), "victory-diag.exe")); }
 
+        public static bool Larp(Store s) { return s.Get("engine", "victory") == "larp"; }
+
         public static bool Diag(Store s) { return s.Get("build", "release") == "diag" && DiagThere(); }
 
         public static string StreamlineDir(Store s)
@@ -571,8 +577,44 @@ namespace Foxhound
             return StreamlineDir(s).Length > 0 && (card.Nvidia || card.Gb == 0);
         }
 
+        // The larp preset (the same as PLAY-LARP4-B.cmd): what the launcher's rows say goes through, the rest is fixed.
+        static Dictionary<string, string> LarpEnvironment(Store s, Card card)
+        {
+            Dictionary<string, string> env = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            string res = s.Get("resolution", "1440");
+            env["LARP_RESOLUTION"] = res == "1080" ? "1920x1080" : res == "3440" ? "3440x1440" : res == "4k" ? "3840x2160" : "2560x1440";
+            string dlss = s.Get("dlss", "balanced");
+            if (dlss != "off" && StreamlineDir(s).Length > 0)
+            {
+                env["LARP_UPSCALER"] = "dlss";
+                env["LARP_DLSS_PATH"] = StreamlineDir(s);
+            }
+            env["LARP_FRAME_GENERATION"] = "off";
+            string fps = s.Get("fps", "title");
+            env["LARP_FRAME_RATE"] = fps == "40" ? "40" : "60";
+            env["LARP_CACHE_DIR"] = s.Get("larp_cache", @"F:\mine\larp-run\cache");
+            env["LARP_DATA_DIR"] = s.Get("larp_data", @"F:\mine\larp-run\data");
+            env["LARP_LOD_SCALE"] = "0.5";
+            env["LARP_SMALL_CULL"] = "2.5";
+            env["LARP_VEHICLE_LOD_BIAS"] = "0.5";
+            // larp skips its shadow replacement shader on NVIDIA drivers 616-620 (compiler out of memory, #249): the shadows then come out blocky.
+            // The shader heap of nv-profile (2048 MiB) is raised; forced on.
+            env["LARP_NVIDIA_SHADOW_REPLACE"] = "1";
+            foreach (string raw in s.Get("larp_extra", "").Split('\n'))
+            {
+                string line = raw.Trim();
+                int eq = line.IndexOf('=');
+                if (eq <= 0 || line.StartsWith("#")) continue;
+                string name = line.Substring(0, eq).Trim().ToUpperInvariant();
+                if (!name.StartsWith("LARP_")) name = "LARP_" + name;
+                env[name] = line.Substring(eq + 1).Trim();
+            }
+            return env;
+        }
+
         public static Dictionary<string, string> Environment_(Store s, Card card)
         {
+            if (Larp(s)) return LarpEnvironment(s, card);
             Dictionary<string, string> env = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
             foreach (string kv in Base) { int eq = kv.IndexOf('='); env[kv.Substring(0, eq)] = kv.Substring(eq + 1); }
             string res = s.Get("resolution", "1440");
@@ -1451,7 +1493,7 @@ namespace Foxhound
         IntPtr window = IntPtr.Zero;
         bool quitting;
 
-        string Victory { get { return Path.Combine(here, Settings.Diag(store) ? "victory-diag.exe" : "victory.exe"); } }
+        string Victory { get { return Path.Combine(here, Settings.Larp(store) ? store.Get("larp_exe", "larp4.exe") : Settings.Diag(store) ? "victory-diag.exe" : "victory.exe"); } }
 
         readonly bool playAtOnce;
         readonly bool prepareOnly;
@@ -1762,6 +1804,13 @@ namespace Foxhound
             try
             {
                 Directory.CreateDirectory(Store.LogDir);
+                if (Settings.Larp(store))
+                {
+                    // larp makes its pipelines as it runs (its cache is warm after the first play); no shader or warm step.
+                    Stage("Starting larp", "The window appears in about half a minute; the first run on a new cache compiles for several minutes.", -1, 0);
+                    Ui(delegate { Start(exe, console, env); });
+                    return;
+                }
                 if (fetchD3d12)
                 {
                     Stage("Fetching Microsoft's Direct3D 12 runtime", "Windows 10 needs it: about 20 MB from nuget.org, once.", -1, 0);
@@ -1850,7 +1899,7 @@ namespace Foxhound
             // Switches left over in this session do not reach the run.
             List<string> old = new List<string>();
             foreach (System.Collections.DictionaryEntry e in i.EnvironmentVariables)
-                if (e.Key.ToString().StartsWith("VICTORY_", StringComparison.OrdinalIgnoreCase)) old.Add(e.Key.ToString());
+                if (e.Key.ToString().StartsWith("VICTORY_", StringComparison.OrdinalIgnoreCase) || e.Key.ToString().StartsWith("LARP_", StringComparison.OrdinalIgnoreCase)) old.Add(e.Key.ToString());
             foreach (string k in old) i.EnvironmentVariables.Remove(k);
             foreach (KeyValuePair<string, string> p in env) i.EnvironmentVariables[p.Key] = p.Value;
             return i;
@@ -1916,7 +1965,7 @@ namespace Foxhound
                 parts.Sort(StringComparer.Ordinal);
                 log.WriteLine("# launcher " + Application.ProductVersion + "; card: " + card.Name + string.Format(" {0:0.#} GB", card.Gb) + "; console=" + console + "; display=" + store.Get("display", "fullscreen") + "; switches: " + string.Join(" ", parts.ToArray()));
                 Process p2 = new Process();
-                p2.StartInfo = Info(Victory, "run \"" + exe + "\" --console " + console + " --execute", here, env);
+                p2.StartInfo = Info(Victory, "run \"" + exe + "\" --console " + console + " --execute" + (Settings.Larp(store) ? " --stream-budget " + store.Get("larp_budget", "3072") : ""), here, env);
                 StreamWriter w = log;
                 DataReceivedEventHandler on = delegate(object sender, DataReceivedEventArgs e)
                 {
