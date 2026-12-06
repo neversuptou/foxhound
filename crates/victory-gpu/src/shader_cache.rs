@@ -73,6 +73,7 @@ fn build() -> [u8; 32] {
             "VICTORY_FILTER_3D",
             "VICTORY_HELPER_OWN",
             "VICTORY_FIRSTLANE_OWN",
+    "VICTORY_KILL_CONTINUE",
             "VICTORY_FIRST_HALF",
             "VICTORY_STRICT_JOINS",
             "VICTORY_MESH_OUTPUT_STRICT",
@@ -449,6 +450,14 @@ mod tests {
             }
         }
         files
+    }
+
+    #[test]
+    fn kill_continue_env_changes_shader_cache_key() {
+        assert!(TRANSLATOR_ENV_KEYS.contains(&"VICTORY_KILL_CONTINUE"));
+        let unset = translator_env_key_for("VICTORY_KILL_CONTINUE", None);
+        let off = translator_env_key_for("VICTORY_KILL_CONTINUE", Some("0"));
+        assert_ne!(unset, off);
     }
 
     #[test]
