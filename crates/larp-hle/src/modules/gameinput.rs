@@ -1551,9 +1551,47 @@ mod host {
         }
     }
 
+    /// A scripted key's virtual key (test harness; ported from our tree's `VICTORY_KEYS`).
+    fn key_code(name: &str) -> Option<u8> {
+        Some(match name.trim() {
+            "Enter" => 0x0D,
+            "Esc" => 0x1B,
+            "Tab" => 0x09,
+            "Back" => 0x08,
+            "Up" => 0x26,
+            "Down" => 0x28,
+            "Left" => 0x25,
+            "Right" => 0x27,
+            k if k.len() == 1 && k.as_bytes()[0].is_ascii_alphanumeric() => k.as_bytes()[0].to_ascii_uppercase(),
+            _ => return None,
+        })
+    }
+
+    /// `LARP_KEYS=<seconds>:<key>,<from>-<to>:<key>`: scripted keys, with or without focus.
+    fn scripted() -> Vec<u8> {
+        static SCRIPT: std::sync::LazyLock<(std::time::Instant, Vec<(std::time::Duration, std::time::Duration, u8)>)> =
+            std::sync::LazyLock::new(|| {
+                let list = std::env::var("LARP_KEYS").unwrap_or_default();
+                let keys = list.split(',').filter_map(|entry| {
+                    let (at, key) = entry.split_once(':')?;
+                    let vk = key_code(key)?;
+                    let time = |t: &str| std::time::Duration::try_from_secs_f64(t.trim().parse().ok()?).ok();
+                    let (from, to) = match at.split_once('-') {
+                        Some((from, to)) => (time(from)?, time(to)?),
+                        None => (time(at)?, time(at)? + std::time::Duration::from_millis(200)),
+                    };
+                    Some((from, to, vk))
+                });
+                (std::time::Instant::now(), keys.collect())
+            });
+        let (start, keys) = &*SCRIPT;
+        let now = start.elapsed();
+        keys.iter().filter(|&&(from, to, _)| (from..to).contains(&now)).map(|&(_, _, vk)| vk).collect()
+    }
+
     /// Keys held down while our process has focus, none without it.
     pub(super) fn keys() -> Vec<KeyState> {
-        let mut down = Vec::new();
+        let mut down = scripted();
         if focused() {
             // Left/right modifier keys only, as devices report them; no
             // mouse buttons (below 0x08).

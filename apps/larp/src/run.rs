@@ -18,6 +18,26 @@ pub fn run(
     use larp_hle::{HleResolver, HostPolicy};
     use larp_loader::{BindReport, UnimplementedPolicy, WithTitleDlls};
 
+    // `LARP_EXIT_AFTER_S=<seconds>`: leaves by a normal exit after that long (a profile-guided build's
+    // instrumented run writes its counters only then; scripts/pgo-larp.bat).
+    if let Some(secs) = std::env::var("LARP_EXIT_AFTER_S").ok().and_then(|v| v.trim().parse::<u64>().ok()) {
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_secs(secs));
+            eprintln!("LARP_EXIT_AFTER_S={secs}: leaving");
+            #[allow(unexpected_cfgs)]
+            #[cfg(pgo_instrumented)]
+            {
+                unsafe extern "C" {
+                    fn __llvm_profile_write_file() -> i32;
+                }
+                // SAFETY: the profiler runtime's own entry, linked in by `-C profile-generate`.
+                let r = unsafe { __llvm_profile_write_file() };
+                eprintln!("profile written: {r}");
+            }
+            std::process::exit(0);
+        });
+    }
+
     // A title that relaunched itself: the old process must be gone first.
     larp_hle::modules::lifecycle::wait_for_previous();
     let cfg = larp_core::Config::load()?;

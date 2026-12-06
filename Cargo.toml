@@ -80,3 +80,9 @@ inherits = "release"
 # folder beside release and diag.
 [profile.tracy]
 inherits = "release"
+
+# The distributed build (scripts/pgo-larp.bat): fat LTO, one codegen unit.
+[profile.dist]
+inherits = "release"
+lto = "fat"
+codegen-units = 1
