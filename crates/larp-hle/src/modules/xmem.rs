@@ -285,9 +285,6 @@ pub extern "system" fn XMemAlloc(size: usize, attributes: u64) -> *mut c_void {
             let alloc: AllocRoutine = unsafe { std::mem::transmute(hook) };
             alloc(size, attributes)
         }
-        if flags & ADDRESS_32BIT != 0 {
-            tracing::warn!(size, below_4_gib = %low_map(), "32-bit memory refused: what holds the address space below 4 GiB");
-        }
     }
 }
 
@@ -323,6 +320,20 @@ pub extern "system" fn XMemAllocDefault(size: usize, attributes: u64) -> *mut c_
     // reservation below 2^40 if one does.
     // SAFETY: the layout has a non-zero size.
     let block = unsafe { alloc(layout) };
+    if block.is_null() {
+        return block.cast();
+    }
+    // SAFETY: the block holds the alignment (at least the header) and then
+    // `size` bytes.
+    unsafe {
+        let user = block.add(layout.align());
+        user.sub(HEADER)
+            .cast::<[usize; 2]>()
+            .write([layout.size(), layout.align()]);
+        user.cast()
+    }
+}
+
 /// The stretch below 4 GiB kept from the start for the title's 32-bit
 /// graphics heap: base and bytes of a placeholder (none: not kept, or
 /// already handed out or let go).
@@ -500,20 +511,6 @@ fn low_map() -> String {
         line += &format!(" {base:#x} {} MB {what}{}{file};", len.div_ceil(MIB), if file.is_empty() { "" } else { " " });
     }
     line
-}
-
-    if block.is_null() {
-        return block.cast();
-    }
-    // SAFETY: the block holds the alignment (at least the header) and then
-    // `size` bytes.
-    unsafe {
-        let user = block.add(layout.align());
-        user.sub(HEADER)
-            .cast::<[usize; 2]>()
-            .write([layout.size(), layout.align()]);
-        user.cast()
-    }
 }
 
 /// Frees what [`XMemAllocDefault`] returned, given the same attributes.
